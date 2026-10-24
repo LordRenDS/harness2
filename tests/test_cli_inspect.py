@@ -16,6 +16,7 @@
 
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -389,6 +390,306 @@ class CliInspectTests(unittest.TestCase):
             self.assertIn("Harness2 Inspection Summary", output)
             self.assertIn("Defects", output)
             self.assertIn("Candidate Levers", output)
+
+    def test_inventory_mapping_eight_components(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir) / "workspace"
+            ws.mkdir()
+            transcript_path = Path(tmpdir) / "transcript.jsonl"
+            self._create_mock_transcript(transcript_path, include_tool_error=False, include_user_correction=False)
+
+            result = inspect_session(workspace=ws, transcript=transcript_path)
+            self.assertIn("inventory", result)
+            inv = result["inventory"]
+            for comp in (
+                "c1_prompt",
+                "c2_guardrails",
+                "c3_memory",
+                "c4_tools",
+                "c5_subagents",
+                "c6_skills",
+                "c7_scripts",
+                "c8_plugins_hooks",
+            ):
+                self.assertIn(comp, inv)
+
+    def test_multi_session_history_scanning(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir) / "target_ws"
+            ws.mkdir()
+            brain_dir = Path(tmpdir) / "brain"
+
+            session_ids = ["sess-001", "sess-002", "sess-003"]
+            timestamps = [1000.0, 2000.0, 3000.0]
+            for sid, ts in zip(session_ids, timestamps):
+                s_dir = brain_dir / sid
+                log_dir = s_dir / ".system_generated" / "logs"
+                log_dir.mkdir(parents=True)
+                t_file = log_dir / "transcript.jsonl"
+                self._create_mock_transcript(t_file, include_tool_error=False, include_user_correction=False)
+                meta_file = s_dir / "metadata.json"
+                meta_file.write_text(json.dumps({"workspace_uris": [str(ws)]}), encoding="utf-8")
+                os.utime(t_file, (ts, ts))
+
+            # Request history=2
+            result = inspect_session(workspace=ws, brain_dir=brain_dir, history=2)
+            self.assertEqual(result["sessions_inspected"], 2)
+            self.assertEqual(len(result["sessions"]), 2)
+            inspected_ids = [s["session_id"] for s in result["sessions"]]
+            self.assertEqual(inspected_ids, ["sess-003", "sess-002"])
+
+    def test_cross_session_trend_recurrence(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir) / "target_ws"
+            ws.mkdir()
+            brain_dir = Path(tmpdir) / "brain"
+
+            for idx, sid in enumerate(["sess-alpha", "sess-beta"]):
+                s_dir = brain_dir / sid
+                log_dir = s_dir / ".system_generated" / "logs"
+                log_dir.mkdir(parents=True)
+                t_file = log_dir / "transcript.jsonl"
+                # Both sessions experience identical pytest failure
+                events = [
+                    {
+                        "step_index": 0,
+                        "source": "USER",
+                        "type": "USER_INPUT",
+                        "content": "Run tests.",
+                    },
+                    {
+                        "step_index": 1,
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {"name": "run_command", "args": {"CommandLine": "pytest tests/test_core.py"}}
+                        ],
+                    },
+                    {
+                        "step_index": 2,
+                        "source": "MODEL",
+                        "type": "GENERIC",
+                        "status": "ERROR",
+                        "error": "Command failed: exit code 1. AssertionError: test_auth failed.",
+                    },
+                ]
+                t_file.write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8")
+                meta_file = s_dir / "metadata.json"
+                meta_file.write_text(json.dumps({"workspace_uris": [str(ws)]}), encoding="utf-8")
+                ts = 1000.0 + idx * 100
+                os.utime(t_file, (ts, ts))
+
+            result = inspect_session(workspace=ws, brain_dir=brain_dir, history=5)
+            self.assertEqual(result["sessions_inspected"], 2)
+            self.assertFalse(result["ok"])
+
+            # Check defect trend
+            self.assertEqual(len(result["defects"]), 1)
+            defect = result["defects"][0]
+            self.assertEqual(defect["type"], "tool_error")
+            self.assertEqual(defect["tool"], "run_command")
+            self.assertEqual(defect["recurrence_count"], 2)
+            self.assertTrue(defect["is_cross_session_trend"])
+            self.assertEqual(sorted(defect["sessions"]), ["sess-alpha", "sess-beta"])
+
+    def test_cross_session_user_correction_recurrence(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir) / "target_ws"
+            ws.mkdir()
+            brain_dir = Path(tmpdir) / "brain"
+
+            for idx, sid in enumerate(["sess-c1", "sess-c2"]):
+                s_dir = brain_dir / sid
+                log_dir = s_dir / ".system_generated" / "logs"
+                log_dir.mkdir(parents=True)
+                t_file = log_dir / "transcript.jsonl"
+                events = [
+                    {
+                        "step_index": 0,
+                        "source": "USER",
+                        "type": "USER_INPUT",
+                        "content": "No, that is incorrect. You should not modify public interfaces.",
+                    },
+                ]
+                t_file.write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8")
+                meta_file = s_dir / "metadata.json"
+                meta_file.write_text(json.dumps({"workspace_uris": [str(ws)]}), encoding="utf-8")
+                ts = 1000.0 + idx * 100
+                os.utime(t_file, (ts, ts))
+
+            result = inspect_session(workspace=ws, brain_dir=brain_dir, history=5)
+            self.assertEqual(result["sessions_inspected"], 2)
+            self.assertFalse(result["ok"])
+            self.assertEqual(len(result["defects"]), 1)
+            defect = result["defects"][0]
+            self.assertEqual(defect["type"], "user_correction")
+            self.assertEqual(defect["recurrence_count"], 2)
+            self.assertTrue(defect["is_cross_session_trend"])
+            self.assertEqual(sorted(defect["sessions"]), ["sess-c1", "sess-c2"])
+
+    def test_missed_lever_detection(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir) / "workspace"
+            ws.mkdir()
+            skill_dir = ws / ".agents" / "skills" / "python-testing-patterns"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(
+                "---\nname: python-testing-patterns\ndescription: Master Python testing with pytest, fixtures, and assertions\n---\n# Testing Patterns\n",
+                encoding="utf-8",
+            )
+
+            transcript_path = Path(tmpdir) / "transcript.jsonl"
+            events = [
+                {
+                    "step_index": 0,
+                    "source": "USER",
+                    "type": "USER_INPUT",
+                    "content": "Please run the test suite.",
+                },
+                {
+                    "step_index": 1,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": "pytest"}}
+                    ],
+                },
+                {
+                    "step_index": 2,
+                    "source": "MODEL",
+                    "type": "GENERIC",
+                    "status": "ERROR",
+                    "error": "Command failed: exit code 1. AssertionError: test_main failed.",
+                },
+            ]
+            transcript_path.write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8")
+
+            result = inspect_session(workspace=ws, transcript=transcript_path)
+            self.assertFalse(result["ok"])
+            self.assertEqual(len(result["defects"]), 1)
+            defect = result["defects"][0]
+
+            # python-testing-patterns was available but not loaded in the session
+            self.assertIn("python-testing-patterns", defect["missed_levers"])
+
+            # Check suggested levers for missed lever trigger
+            missed_levers = [l for l in result["suggested_levers"] if l.get("type") == "missed_lever_trigger"]
+            self.assertTrue(len(missed_levers) > 0)
+            target_lever = next(
+                l for l in missed_levers if "python-testing-patterns" in l.get("reason", "")
+            )
+            self.assertEqual(target_lever["target"], "AGENTS.md")
+            self.assertEqual(target_lever["component"], "c6_skills")
+            self.assertIn("python testing patterns", target_lever["action"].lower())
+
+    def test_active_skill_deficiency_suggestion(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir) / "workspace"
+            ws.mkdir()
+            skill_dir = ws / ".agents" / "skills" / "git-advanced-workflows"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(
+                "---\nname: git-advanced-workflows\ndescription: Master advanced Git workflows including rebase and conflict resolution\n---\n# Git\n",
+                encoding="utf-8",
+            )
+
+            transcript_path = Path(tmpdir) / "transcript.jsonl"
+            # Session loads the skill, but then fails during execution
+            events = [
+                {
+                    "step_index": 0,
+                    "source": "USER",
+                    "type": "USER_INPUT",
+                    "content": "Rebase the feature branch.",
+                },
+                {
+                    "step_index": 1,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {
+                            "name": "read_file",
+                            "args": {"Path": str(skill_dir / "SKILL.md")},
+                        }
+                    ],
+                },
+                {
+                    "step_index": 2,
+                    "source": "MODEL",
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": "Skill loaded.",
+                },
+                {
+                    "step_index": 3,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": "git rebase main"}}
+                    ],
+                },
+                {
+                    "step_index": 4,
+                    "source": "MODEL",
+                    "type": "GENERIC",
+                    "status": "ERROR",
+                    "error": "fatal: could not resolve rebase conflict: patch failed",
+                },
+            ]
+            transcript_path.write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8")
+
+            result = inspect_session(workspace=ws, transcript=transcript_path)
+            self.assertFalse(result["ok"])
+            self.assertEqual(len(result["defects"]), 1)
+            defect = result["defects"][0]
+
+            self.assertIn("git-advanced-workflows", defect["active_skills"])
+            self.assertTrue(defect.get("skill_deficiency"))
+
+            # Check suggested levers for skill clarification
+            clarifications = [l for l in result["suggested_levers"] if l.get("type") == "skill_clarification"]
+            self.assertTrue(len(clarifications) > 0)
+            target_lever = next(
+                l for l in clarifications if "git-advanced-workflows" in str(l.get("target", ""))
+            )
+            self.assertEqual(target_lever["component"], "c6_skills")
+            self.assertIn("verification checklist", target_lever["action"].lower())
+            self.assertIn("was active during defect", target_lever["reason"])
+
+    def test_cli_main_history_flag(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir) / "workspace"
+            ws.mkdir()
+            brain_dir = Path(tmpdir) / "brain"
+
+            for idx, sid in enumerate(["s1", "s2", "s3"]):
+                s_dir = brain_dir / sid
+                log_dir = s_dir / ".system_generated" / "logs"
+                log_dir.mkdir(parents=True)
+                t_file = log_dir / "transcript.jsonl"
+                self._create_mock_transcript(t_file, include_tool_error=False, include_user_correction=False)
+                meta_file = s_dir / "metadata.json"
+                meta_file.write_text(json.dumps({"workspace_uris": [str(ws)]}), encoding="utf-8")
+                ts = 1000.0 + idx * 50
+                os.utime(t_file, (ts, ts))
+
+            f = io.StringIO()
+            with redirect_stdout(f):
+                code = main(
+                    [
+                        "--workspace",
+                        str(ws),
+                        "--brain-dir",
+                        str(brain_dir),
+                        "--history",
+                        "2",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(code, 0)
+            parsed = json.loads(f.getvalue())
+            self.assertEqual(parsed["sessions_inspected"], 2)
+            self.assertEqual(len(parsed["sessions"]), 2)
 
 
 if __name__ == "__main__":
