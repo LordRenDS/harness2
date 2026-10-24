@@ -20,10 +20,13 @@ globs over one. Scheme: <bench>-<substrate>-<mode><k>[-s<seed>][-<tag>].
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import random
 import re
+import sys
+import time
 import traceback
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -303,59 +306,110 @@ def _load_old(path: Path) -> dict:
         return {}
 
 
+@contextlib.contextmanager
+def file_lock(lock_path: Path | str, timeout: float = 60.0):
+    """Cross-platform advisory file lock using msvcrt on Windows and fcntl on POSIX."""
+    path = Path(lock_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        import msvcrt
+
+        f = open(path, "a")
+        start_time = time.monotonic()
+        locked = False
+        try:
+            while True:
+                try:
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                    locked = True
+                    break
+                except OSError:
+                    if timeout is not None and (time.monotonic() - start_time) >= timeout:
+                        raise TimeoutError(f"Could not acquire lock on {lock_path} within {timeout}s")
+                    time.sleep(0.01)
+            yield f
+        finally:
+            if locked:
+                try:
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+            f.close()
+    else:
+        import fcntl
+
+        f = open(path, "a")
+        start_time = time.monotonic()
+        try:
+            if timeout is not None:
+                while True:
+                    try:
+                        fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except (BlockingIOError, OSError):
+                        if (time.monotonic() - start_time) >= timeout:
+                            raise TimeoutError(f"Could not acquire lock on {lock_path} within {timeout}s")
+                        time.sleep(0.01)
+            else:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+            yield f
+        finally:
+            try:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            f.close()
+
+
 def _write_summary(summary_path: Path, res: TaskResult) -> None:
     """Merge `res` into the summary under an flock, atomically, deriving the merged status.
 
     Modes may be written by separate processes, so records accumulate per mode.
     """
-    import fcntl
-
     lock = summary_path.with_suffix(".lock")
-    with open(lock, "w") as lf:
-        fcntl.flock(lf, fcntl.LOCK_EX)
-        try:
-            merged = res.to_dict()
-            if summary_path.is_file():
-                old = _load_old(summary_path)
-                inputs_changed = (
-                    res.inputs is not None
-                    and old.get("inputs") is not None
-                    and old.get("inputs") != res.inputs
-                )
-                if not inputs_changed:
-                    for key in ("modes", "selections"):
-                        prev = _modes_of(old) if key == "modes" else dict(old.get(key) or {})
-                        prev.update(merged.get(key) or {})
-                        merged[key] = prev
+    with file_lock(lock):
+        merged = res.to_dict()
+        if summary_path.is_file():
+            old = _load_old(summary_path)
+            inputs_changed = (
+                res.inputs is not None
+                and old.get("inputs") is not None
+                and old.get("inputs") != res.inputs
+            )
+            if not inputs_changed:
+                for key in ("modes", "selections"):
+                    prev = _modes_of(old) if key == "modes" else dict(old.get(key) or {})
+                    prev.update(merged.get(key) or {})
+                    merged[key] = prev
 
-                    merged["errors"] = list(merged.get("errors") or [])
-                    seen = {json.dumps(e, sort_keys=True, default=str) for e in merged["errors"]}
-                    for e in old.get("errors") or []:
-                        if e == "no base rollout produced anything" and res.status in (
-                            "ok",
-                            "partial",
-                        ):
-                            continue
-                        mode = str(e).partition(":")[0]
-                        if (
-                            (res.modes.get(mode) or {}).get("ok")
-                            and (res.selections.get(mode) or {}).get("ok")
-                            and (res.selections.get(mode) or {}).get("chosen_label")
-                        ):
-                            continue
-                        if json.dumps(e, sort_keys=True, default=str) not in seen:
-                            merged["errors"].append(e)
-                    if merged.get("status") in ("ok", "partial"):
-                        merged["status"] = _merged_status(merged)
-                # else: the previous summary answered a different question. Its mode
-                # records and selections were derived from the old inputs and must not
-                # be re-used under the new digest, otherwise a later run would skip
-                # recomputation for results that are already stale.
-            tmp = summary_path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(merged, indent=2, default=str))
-            os.replace(tmp, summary_path)
-        finally:
-            fcntl.flock(lf, fcntl.LOCK_UN)
+                merged["errors"] = list(merged.get("errors") or [])
+                seen = {json.dumps(e, sort_keys=True, default=str) for e in merged["errors"]}
+                for e in old.get("errors") or []:
+                    if e == "no base rollout produced anything" and res.status in (
+                        "ok",
+                        "partial",
+                    ):
+                        continue
+                    mode = str(e).partition(":")[0]
+                    if (
+                        (res.modes.get(mode) or {}).get("ok")
+                        and (res.selections.get(mode) or {}).get("ok")
+                        and (res.selections.get(mode) or {}).get("chosen_label")
+                    ):
+                        continue
+                    if json.dumps(e, sort_keys=True, default=str) not in seen:
+                        merged["errors"].append(e)
+                if merged.get("status") in ("ok", "partial"):
+                    merged["status"] = _merged_status(merged)
+            # else: the previous summary answered a different question. Its mode
+            # records and selections were derived from the old inputs and must not
+            # be re-used under the new digest, otherwise a later run would skip
+            # recomputation for results that are already stale.
+        tmp = summary_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(merged, indent=2, default=str))
+        os.replace(tmp, summary_path)
 
 
 def _resolve_libraries(
