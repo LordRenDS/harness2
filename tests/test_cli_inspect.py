@@ -16,7 +16,6 @@
 
 import io
 import json
-import sqlite3
 import sys
 import tempfile
 import unittest
@@ -214,6 +213,60 @@ class CliInspectTests(unittest.TestCase):
 
             defect_types = [d["type"] for d in result["defects"]]
             self.assertIn("test_failure", defect_types)
+
+    def test_inspect_session_tier2_test_cmd_timeout(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir) / "workspace"
+            ws.mkdir()
+            transcript_path = Path(tmpdir) / "transcript.jsonl"
+            self._create_mock_transcript(
+                transcript_path,
+                include_tool_error=False,
+                include_user_correction=False,
+            )
+
+            test_cmd = f'"{sys.executable}" -c "import time; time.sleep(5)"'
+            result = inspect_session(
+                workspace=ws,
+                transcript=transcript_path,
+                tier=2,
+                test_cmd=test_cmd,
+                test_timeout=0.2,
+            )
+
+            self.assertFalse(result["ok"])
+            self.assertIsNotNone(result["test_result"])
+            self.assertEqual(result["test_result"]["exit_code"], -1)
+            self.assertFalse(result["test_result"]["passed"])
+            self.assertIn("Command timed out after 0.2s", result["test_result"]["stderr"])
+
+            defect_types = [d["type"] for d in result["defects"]]
+            self.assertIn("test_failure", defect_types)
+            timeout_defect = next(
+                d for d in result["defects"] if d["type"] == "test_failure"
+            )
+            self.assertIn("timed out after 0.2s", timeout_defect["message"])
+
+            # Also verify via CLI main with --test-timeout flag
+            f = io.StringIO()
+            with redirect_stdout(f):
+                code = main(
+                    [
+                        "--workspace",
+                        str(ws),
+                        "--transcript",
+                        str(transcript_path),
+                        "--test-cmd",
+                        test_cmd,
+                        "--test-timeout",
+                        "0.2",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(code, 0)
+            parsed = json.loads(f.getvalue())
+            self.assertFalse(parsed["ok"])
+            self.assertIn("Command timed out after 0.2s", parsed["test_result"]["stderr"])
 
     def test_candidate_levers_detection_existing_files(self):
         with tempfile.TemporaryDirectory() as tmpdir:

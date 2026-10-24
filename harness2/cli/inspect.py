@@ -143,6 +143,7 @@ def inspect_session(
     transcript: str | Path | None = None,
     tier: int | str = 1,
     test_cmd: str | None = None,
+    test_timeout: float = 120.0,
     brain_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Inspect an Antigravity session transcript and workspace for defects and levers."""
@@ -298,8 +299,10 @@ def inspect_session(
                 test_cmd,
                 shell=True,
                 cwd=str(ws_path),
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
+                timeout=test_timeout,
             )
             test_result = {
                 "cmd": test_cmd,
@@ -318,6 +321,23 @@ def inspect_session(
                         "message": f"Test command failed with exit code {proc.returncode}",
                     }
                 )
+        except subprocess.TimeoutExpired as exc:
+            test_result = {
+                "cmd": test_cmd,
+                "exit_code": -1,
+                "stdout": exc.stdout or "",
+                "stderr": f"Command timed out after {exc.timeout}s",
+                "passed": False,
+            }
+            defects.append(
+                {
+                    "type": "test_failure",
+                    "exit_code": -1,
+                    "stdout": exc.stdout or "",
+                    "stderr": f"Command timed out after {exc.timeout}s",
+                    "message": f"Test command timed out after {exc.timeout}s",
+                }
+            )
         except Exception as exc:
             test_result = {
                 "cmd": test_cmd,
@@ -468,6 +488,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Tier 2 verification command to execute",
     )
     parser.add_argument(
+        "--test-timeout",
+        type=float,
+        default=120.0,
+        help="Timeout in seconds for test command execution (default: 120.0)",
+    )
+    parser.add_argument(
         "--brain-dir",
         default=None,
         help="Override Antigravity brain store directory",
@@ -487,6 +513,7 @@ def main(argv: list[str] | None = None) -> int:
             transcript=args.transcript,
             tier=args.tier,
             test_cmd=args.test_cmd,
+            test_timeout=args.test_timeout,
             brain_dir=args.brain_dir,
         )
     except Exception as exc:
