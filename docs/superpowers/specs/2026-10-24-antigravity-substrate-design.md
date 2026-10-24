@@ -118,7 +118,15 @@ flowchart TD
     H --> I["Commit to Harness & Update Experience Library"]
 ```
 
-### 5.3 Location & Placement Logic
+### 5.3 Antigravity Plugin & Bridge Architecture
+
+The bridge between Harness² and Antigravity is packaged as a unified **Antigravity Plugin** (`plugins/harness-optimizer/`):
+- **Manifest (`plugin.json`)**: Identifies the plugin metadata, version, and dependencies.
+- **Skill (`skills/harness-tune/SKILL.md`)**: The primary on-demand operational workflow invoked by user requests (or slash command). Instructs the agent how to run `harness2-inspect --json`, evaluate trajectory diagnostics, propose harness adjustments, and present diffs.
+- **Trigger Rule (`rules/tune-triggers.md`)**: Context-aware rule (`trigger: model_decision`) that guides the agent to proactively suggest harness tuning when repeated corrections or recurring failure patterns are detected during testing.
+- **Bridge CLI (`harness2/cli/inspect.py`)**: A deterministic entrypoint (`harness2-inspect`) returning structured JSON of recent trajectory events, detected defects, and candidate leverage points.
+
+### 5.4 Location & Placement Logic
 1. **Existing Component**: When a patch touches a component that already exists (e.g. `~/.gemini/config/skills/foo/SKILL.md` or `./AGENTS.md`), the patch targets that exact file path.
 2. **New Component**:
    - The proposer classifies the component as *Domain-Specific* (tied to project tech stack, repo conventions) or *Universal* (general coding safety, verification before completion).
