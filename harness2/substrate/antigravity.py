@@ -21,11 +21,17 @@ and bridges Antigravity agent sessions with Harness2.
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import sqlite3
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 from urllib.parse import unquote, urlparse
 
+from ..core import runmark as RM
 from ..core import tree as HT
 from ..core.tree import (
     SurfaceSpec,
@@ -33,6 +39,7 @@ from ..core.tree import (
     check_hooks,
     check_rules,
 )
+from .base import Install, Launcher, RunRequest, Substrate
 
 ANTIGRAVITY_SURFACE = SurfaceSpec(
     name="antigravity",
@@ -483,8 +490,172 @@ def discover_transcripts(
     return found
 
 
+_AGY_INSTALL_MODES = (
+    "antigravity_workspace",
+    "antigravity_root",
+    "workspace_agents_md",
+    "workspace",
+)
+
+ANTIGRAVITY_ROOT_ENTRIES = ("AGENTS.md", ".agents", "scripts", "hooks.json", "plugins")
+
+
+class AntigravitySubstrate:
+    """Google Antigravity as a solver substrate."""
+
+    name: str = "antigravity"
+
+    def __init__(
+        self,
+        launcher: Launcher | None = None,
+        runs_root: Path | None = None,
+    ):
+        self._launcher = launcher
+        self._runs_root = Path(runs_root) if runs_root is not None else None
+
+    def surface(self) -> SurfaceSpec:
+        return ANTIGRAVITY_SURFACE
+
+    def materialise(
+        self,
+        tree_dir: Path,
+        spec: Any = None,
+        ctx: Mapping[str, str] | None = None,
+    ) -> Install:
+        """Stage the editable tree as substrate-native files into the target workspace root.
+
+        `spec.install_mode` must be an antigravity mode (e.g. 'antigravity_workspace').
+        `ctx` carries benchmark integration files ('file:<rel>') and extra parameters.
+        """
+        if spec is not None and hasattr(spec, "install_mode"):
+            mode = spec.install_mode
+        elif isinstance(spec, str):
+            mode = spec
+        else:
+            mode = "antigravity_workspace"
+
+        if mode not in _AGY_INSTALL_MODES:
+            raise ValueError(
+                f"install_mode {mode!r} is not an antigravity mode; this substrate supports "
+                f"{_AGY_INSTALL_MODES}"
+            )
+
+        tree_dir = Path(tree_dir)
+        if not HT.is_tree(ANTIGRAVITY_SURFACE, tree_dir) and not (tree_dir / ".agents").is_dir():
+            raise ValueError(
+                f"{tree_dir} is not an antigravity harness tree (no AGENTS.md or .agents/ directory)"
+            )
+
+        staged = Path(tempfile.mkdtemp(prefix="adapt-agy-"))
+        try:
+            for entry in ANTIGRAVITY_ROOT_ENTRIES:
+                src = tree_dir / entry
+                if not src.exists():
+                    continue
+                if src.is_dir():
+                    shutil.copytree(src, staged / entry, dirs_exist_ok=True)
+                else:
+                    shutil.copy2(src, staged / entry)
+
+            if not (staged / "AGENTS.md").exists():
+                (staged / "AGENTS.md").write_text("", encoding="utf-8")
+
+            if ctx:
+                for key, body in ctx.items():
+                    if key.startswith("file:"):
+                        rel = HT.normalize_rel(key[len("file:") :])
+                        p = staged / rel
+                        p.parent.mkdir(parents=True, exist_ok=True)
+                        p.write_text(body, encoding="utf-8")
+        except BaseException:
+            shutil.rmtree(staged, ignore_errors=True)
+            raise
+
+        extras_dict: dict[str, str] = {"install_mode": mode}
+        if ctx:
+            for k, v in ctx.items():
+                if not k.startswith("file:"):
+                    extras_dict[k] = str(v)
+
+        return Install(
+            staging_dir=staged,
+            fingerprint=RM.fingerprint(tree_dir),
+            extras=extras_dict,
+        )
+
+    def execute(
+        self,
+        task_ref: str,
+        install: Install,
+        run_ids: list[str],
+        timeout: int = 3600,
+    ) -> list[Path]:
+        """Run rollouts via the benchmark-supplied launcher or isolated worktree staging."""
+        if self._launcher is not None:
+            return self._launcher(
+                RunRequest(task_ref=task_ref, run_ids=tuple(run_ids), timeout=int(timeout)),
+                install,
+            )
+
+        base = (
+            self._runs_root / task_ref
+            if self._runs_root is not None
+            else Path(tempfile.mkdtemp(prefix=f"agy-run-{task_ref}-"))
+        )
+        out: list[Path] = []
+        for rid in run_ids:
+            run_dir = base / rid
+            run_dir.mkdir(parents=True, exist_ok=True)
+            if install.staging_dir.is_dir():
+                shutil.copytree(install.staging_dir, run_dir, dirs_exist_ok=True)
+            out.append(run_dir)
+        return out
+
+    def read_trajectory(
+        self,
+        stream_path: Path,
+        *,
+        obs_trunc: int = 50_000,
+        max_chars: int = 50_000,
+        args_trunc: int = 400,
+    ) -> str:
+        return read_trajectory(
+            Path(stream_path),
+            obs_trunc=obs_trunc,
+            max_chars=max_chars,
+            args_trunc=args_trunc,
+        )
+
+    def preflight(self) -> None:
+        """Health checks before money is spent: Python >= 3.12, git, and path writeability."""
+        if sys.version_info < (3, 12):
+            raise RuntimeError(
+                f"AntigravitySubstrate requires Python 3.12+ (current: {sys.version.split()[0]}). "
+                "Please upgrade your Python environment."
+            )
+
+        if shutil.which("git") is None:
+            raise RuntimeError(
+                "git command not found on PATH. Please install git and ensure it is on PATH."
+            )
+        try:
+            subprocess.run(["git", "--version"], capture_output=True, text=True, check=True)
+        except Exception as e:
+            raise RuntimeError(f"Failed to execute git: {e}")
+
+        try:
+            test_file = Path(tempfile.gettempdir()) / f".agy_preflight_write_test_{os.getpid()}"
+            test_file.write_text("ok", encoding="utf-8")
+            test_file.unlink()
+        except Exception as e:
+            raise RuntimeError(
+                f"Filesystem write check failed in temp directory {tempfile.gettempdir()}: {e}"
+            )
+
+
 __all__ = [
     "ANTIGRAVITY_SURFACE",
+    "AntigravitySubstrate",
     "SurfaceSpec",
     "check_hooks",
     "check_antigravity_hooks",
