@@ -1,0 +1,11 @@
+{
+  "name": "harness-optimizer",
+  "displayName": "Harness Optimizer",
+  "version": "0.1.0",
+  "description": "Antigravity plugin and skill bridge for analyzing agent defects, diagnosing harness drift, and tuning instructions.",
+  "suggestedPrompts": [
+    "Run harness inspection and optimize instructions",
+    "Analyze test failure patterns and tune harness rules",
+    "Inspect harness diagnostics and propose rule placement"
+  ]
+}
