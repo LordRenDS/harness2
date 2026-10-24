@@ -1,0 +1,342 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Tests for harness2-inspect CLI and inspection engine."""
+
+import io
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+from harness2.cli.inspect import inspect_session, main
+
+
+class CliInspectTests(unittest.TestCase):
+    def setUp(self):
+        self.maxDiff = None
+
+    def _create_mock_transcript(
+        self,
+        target_path: Path,
+        include_tool_error: bool = True,
+        include_user_correction: bool = True,
+    ) -> list[dict]:
+        events = [
+            {
+                "step_index": 0,
+                "source": "USER",
+                "type": "USER_INPUT",
+                "content": "Please implement the new feature according to specifications.",
+            },
+            {
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "thinking": "Checking repository structure.",
+                "tool_calls": [
+                    {
+                        "name": "read_file",
+                        "args": {"Path": "src/main.py"},
+                    }
+                ],
+            },
+            {
+                "step_index": 2,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": "def main(): pass",
+            },
+        ]
+        if include_tool_error:
+            events.extend(
+                [
+                    {
+                        "step_index": 3,
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "thinking": "Executing tests.",
+                        "tool_calls": [
+                            {
+                                "name": "run_command",
+                                "args": {"CommandLine": "pytest"},
+                            }
+                        ],
+                    },
+                    {
+                        "step_index": 4,
+                        "source": "MODEL",
+                        "type": "GENERIC",
+                        "status": "ERROR",
+                        "error": "Command failed: exit code 1. AssertionError: test_main failed.",
+                    },
+                ]
+            )
+        if include_user_correction:
+            events.append(
+                {
+                    "step_index": 5,
+                    "source": "USER",
+                    "type": "USER_INPUT",
+                    "content": "No, that is incorrect. You should not modify the existing fixtures.",
+                }
+            )
+
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_text(
+            "\n".join(json.dumps(ev) for ev in events), encoding="utf-8"
+        )
+        return events
+
+    def test_inspect_session_defect_extraction(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir) / "workspace"
+            ws.mkdir()
+            transcript_path = Path(tmpdir) / "transcript.jsonl"
+            self._create_mock_transcript(
+                transcript_path,
+                include_tool_error=True,
+                include_user_correction=True,
+            )
+
+            result = inspect_session(
+                workspace=ws,
+                transcript=transcript_path,
+                session_id="test-session-123",
+            )
+
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["session_id"], "test-session-123")
+            self.assertEqual(result["tool_error_count"], 1)
+            self.assertEqual(result["user_correction_count"], 1)
+
+            defect_types = [d["type"] for d in result["defects"]]
+            self.assertIn("tool_error", defect_types)
+            self.assertIn("user_correction", defect_types)
+
+            # Check candidate levers
+            candidate_levers = result["candidate_levers"]
+            self.assertIn("always_on", candidate_levers)
+            self.assertIn("rules", candidate_levers)
+            self.assertIn("hooks", candidate_levers)
+            self.assertIn("skills", candidate_levers)
+
+            # Check suggested levers
+            self.assertTrue(len(result["suggested_levers"]) > 0)
+            self.assertIn("AGENTS.md", result["suggested_levers"])
+
+    def test_inspect_session_clean(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir) / "workspace"
+            ws.mkdir()
+            transcript_path = Path(tmpdir) / "transcript.jsonl"
+            self._create_mock_transcript(
+                transcript_path,
+                include_tool_error=False,
+                include_user_correction=False,
+            )
+
+            result = inspect_session(
+                workspace=ws,
+                transcript=transcript_path,
+                session_id="clean-session",
+            )
+
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["tool_error_count"], 0)
+            self.assertEqual(result["user_correction_count"], 0)
+            self.assertEqual(len(result["defects"]), 0)
+
+    def test_inspect_session_tier2_test_cmd_success(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir) / "workspace"
+            ws.mkdir()
+            transcript_path = Path(tmpdir) / "transcript.jsonl"
+            self._create_mock_transcript(
+                transcript_path,
+                include_tool_error=False,
+                include_user_correction=False,
+            )
+
+            test_cmd = f'"{sys.executable}" -c "print(\'tests passed\')"'
+            result = inspect_session(
+                workspace=ws,
+                transcript=transcript_path,
+                tier=2,
+                test_cmd=test_cmd,
+            )
+
+            self.assertTrue(result["ok"])
+            self.assertIsNotNone(result["test_result"])
+            self.assertEqual(result["test_result"]["exit_code"], 0)
+            self.assertTrue(result["test_result"]["passed"])
+            self.assertIn("tests passed", result["test_result"]["stdout"])
+
+    def test_inspect_session_tier2_test_cmd_failure(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir) / "workspace"
+            ws.mkdir()
+            transcript_path = Path(tmpdir) / "transcript.jsonl"
+            self._create_mock_transcript(
+                transcript_path,
+                include_tool_error=False,
+                include_user_correction=False,
+            )
+
+            test_cmd = f'"{sys.executable}" -c "import sys; print(\'fail\', file=sys.stderr); sys.exit(3)"'
+            result = inspect_session(
+                workspace=ws,
+                transcript=transcript_path,
+                tier=2,
+                test_cmd=test_cmd,
+            )
+
+            self.assertFalse(result["ok"])
+            self.assertIsNotNone(result["test_result"])
+            self.assertEqual(result["test_result"]["exit_code"], 3)
+            self.assertFalse(result["test_result"]["passed"])
+            self.assertIn("fail", result["test_result"]["stderr"])
+
+            defect_types = [d["type"] for d in result["defects"]]
+            self.assertIn("test_failure", defect_types)
+
+    def test_candidate_levers_detection_existing_files(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir) / "workspace"
+            ws.mkdir()
+            (ws / "AGENTS.md").write_text("# Workspace rules\n", encoding="utf-8")
+            rules_dir = ws / ".agents" / "rules"
+            rules_dir.mkdir(parents=True)
+            (rules_dir / "testing.md").write_text("# Testing rule\n", encoding="utf-8")
+            (ws / "hooks.json").write_text("{}", encoding="utf-8")
+            skills_dir = ws / ".agents" / "skills" / "helper"
+            skills_dir.mkdir(parents=True)
+            (skills_dir / "SKILL.md").write_text(
+                "---\nname: helper\ndescription: help\n---\n", encoding="utf-8"
+            )
+
+            transcript_path = Path(tmpdir) / "transcript.jsonl"
+            self._create_mock_transcript(
+                transcript_path,
+                include_tool_error=False,
+                include_user_correction=False,
+            )
+
+            result = inspect_session(workspace=ws, transcript=transcript_path)
+
+            levers = result["candidate_levers"]
+            self.assertTrue(levers["always_on"]["exists"])
+            self.assertTrue(levers["rules"]["exists"])
+            self.assertIn("testing.md", levers["rules"]["files"])
+            self.assertTrue(levers["hooks"]["exists"])
+            self.assertTrue(levers["skills"]["exists"])
+            self.assertIn("helper", levers["skills"]["skills"])
+
+    def test_session_discovery_from_brain_dir(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir) / "target_workspace"
+            ws.mkdir()
+            brain_dir = Path(tmpdir) / "brain"
+            session_dir = brain_dir / "session-xyz"
+            logs_dir = session_dir / ".system_generated" / "logs"
+            logs_dir.mkdir(parents=True)
+            t_path = logs_dir / "transcript.jsonl"
+            self._create_mock_transcript(t_path)
+
+            meta_file = session_dir / "metadata.json"
+            meta_file.write_text(
+                json.dumps({"workspace_uris": [str(ws)]}), encoding="utf-8"
+            )
+
+            result = inspect_session(workspace=ws, brain_dir=brain_dir)
+            self.assertEqual(result["session_id"], "session-xyz")
+            self.assertEqual(Path(result["transcript_path"]).resolve(), t_path.resolve())
+
+    def test_cli_main_json_output(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir) / "workspace"
+            ws.mkdir()
+            transcript_path = Path(tmpdir) / "transcript.jsonl"
+            self._create_mock_transcript(
+                transcript_path,
+                include_tool_error=True,
+                include_user_correction=True,
+            )
+
+            f = io.StringIO()
+            with redirect_stdout(f):
+                code = main(
+                    [
+                        "--workspace",
+                        str(ws),
+                        "--transcript",
+                        str(transcript_path),
+                        "--session-id",
+                        "sess-cli",
+                        "--tier",
+                        "1",
+                        "--json",
+                    ]
+                )
+
+            self.assertEqual(code, 0)
+            output = f.getvalue()
+            parsed = json.loads(output)
+            self.assertIn("ok", parsed)
+            self.assertIn("session_id", parsed)
+            self.assertEqual(parsed["session_id"], "sess-cli")
+            self.assertIn("defects", parsed)
+            self.assertIn("suggested_levers", parsed)
+            self.assertIn("candidate_levers", parsed)
+            self.assertEqual(parsed["tool_error_count"], 1)
+            self.assertEqual(parsed["user_correction_count"], 1)
+
+    def test_cli_main_terminal_summary_output(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir) / "workspace"
+            ws.mkdir()
+            transcript_path = Path(tmpdir) / "transcript.jsonl"
+            self._create_mock_transcript(
+                transcript_path,
+                include_tool_error=True,
+                include_user_correction=False,
+            )
+
+            f = io.StringIO()
+            with redirect_stdout(f):
+                code = main(
+                    [
+                        "--workspace",
+                        str(ws),
+                        "--transcript",
+                        str(transcript_path),
+                        "--session-id",
+                        "summary-session",
+                    ]
+                )
+
+            self.assertEqual(code, 0)
+            output = f.getvalue()
+            self.assertIn("summary-session", output)
+            self.assertIn("Harness2 Inspection Summary", output)
+            self.assertIn("Defects", output)
+            self.assertIn("Candidate Levers", output)
+
+
+if __name__ == "__main__":
+    unittest.main()
