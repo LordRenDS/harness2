@@ -92,6 +92,7 @@ class TestPluginStructure(unittest.TestCase):
 
         # Operational steps assertions
         self.assertIn("harness2-inspect --json", body, "Skill must reference 'harness2-inspect --json'")
+        self.assertIn("--history", body, "Skill must reference '--history' flag")
         self.assertTrue(
             "diff" in body.lower() or "patch" in body.lower(),
             "Skill must instruct proposing code/instruction diffs"
@@ -99,6 +100,26 @@ class TestPluginStructure(unittest.TestCase):
         self.assertTrue(
             "[P]" in body and "[G]" in body,
             "Skill must instruct handling placement with [P] (Project) and [G] (Global)"
+        )
+
+        # 8-component inventory coverage (c1..c8)
+        for i in range(1, 9):
+            component_key = f"c{i}"
+            self.assertTrue(
+                component_key in body,
+                f"Skill must reference component '{component_key}' in the 8-component inventory",
+            )
+
+        # Specific remediation concepts
+        self.assertIn("missed_lever", body, "Skill must cover 'missed_lever'")
+        self.assertIn("skill_clarification", body, "Skill must cover 'skill_clarification'")
+        self.assertTrue(
+            "skill_deficiency" in body or "skill_clarification" in body,
+            "Skill must cover skill deficiency/clarification remediation",
+        )
+        self.assertTrue(
+            "is_cross_session_trend" in body or "cross-session" in body.lower(),
+            "Skill must cover cross-session defect trends",
         )
 
     def test_tune_triggers_rule_structure(self):
@@ -122,6 +143,25 @@ class TestPluginStructure(unittest.TestCase):
             "Rule must describe triggers based on errors, test failures, or defects"
         )
         self.assertIn("harness-tune", body, "Rule must recommend invoking 'harness-tune'")
+        self.assertIn("--history", body, "Rule must recommend running with '--history'")
+
+        # Assert coverage of multi-session trends and missed levers
+        self.assertTrue(
+            "cross-session" in lower_body or "is_cross_session_trend" in body,
+            "Rule must describe cross-session defect triggers",
+        )
+        self.assertTrue(
+            "missed lever" in lower_body or "missed_lever" in body or "neglected" in lower_body,
+            "Rule must describe missed lever triggers",
+        )
+        self.assertTrue(
+            "regression" in lower_body or "test" in lower_body,
+            "Rule must describe test regression triggers",
+        )
+        self.assertTrue(
+            "correction" in lower_body,
+            "Rule must describe user correction triggers",
+        )
 
 
 if __name__ == "__main__":
