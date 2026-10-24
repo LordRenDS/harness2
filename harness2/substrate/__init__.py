@@ -19,7 +19,11 @@
 Benchmark adapters supply the launcher body.
 """
 
-from .antigravity import ANTIGRAVITY_SURFACE, AntigravitySubstrate
+from .antigravity import (
+    ANTIGRAVITY_SURFACE,
+    AntigravitySubstrate,
+    discover_full_harness,
+)
 from .base import Install, Launcher, RunRequest, Substrate
 from .codex import CODEX_SURFACE, CodexSubstrate
 from .opencode import OPENCODE_SURFACE, OpencodeSubstrate
@@ -35,4 +39,5 @@ __all__ = [
     "CODEX_SURFACE",
     "ANTIGRAVITY_SURFACE",
     "AntigravitySubstrate",
+    "discover_full_harness",
 ]

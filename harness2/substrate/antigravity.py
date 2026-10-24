@@ -490,6 +490,558 @@ def discover_transcripts(
     return found
 
 
+def _read_file_safe(p: Path) -> str | None:
+    if p.is_file():
+        try:
+            return p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+    return None
+
+
+def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
+    """Parse YAML frontmatter from markdown text.
+
+    Returns (metadata_dict, body_text).
+    """
+    text = text.lstrip("\ufeff")
+    metadata: dict[str, Any] = {}
+    body = text
+
+    if text.startswith("---"):
+        parts = text.split("---", 2)
+        if len(parts) >= 3:
+            fm_text = parts[1]
+            body = parts[2].lstrip("\r\n")
+            current_key: str | None = None
+            current_lines: list[str] = []
+
+            def _commit_key() -> None:
+                nonlocal current_key, current_lines
+                if current_key is not None:
+                    val = "\n".join(current_lines).strip()
+                    if len(val) >= 2 and (
+                        (val[0] == '"' and val[-1] == '"')
+                        or (val[0] == "'" and val[-1] == "'")
+                    ):
+                        val = val[1:-1]
+                    elif val.lower() == "true":
+                        metadata[current_key] = True
+                        current_key, current_lines = None, []
+                        return
+                    elif val.lower() == "false":
+                        metadata[current_key] = False
+                        current_key, current_lines = None, []
+                        return
+                    metadata[current_key] = val
+                    current_key, current_lines = None, []
+
+            for raw_line in fm_text.splitlines():
+                line = raw_line.rstrip()
+                if not line.strip() or line.strip().startswith("#"):
+                    continue
+                if not raw_line.startswith((" ", "\t")) and ":" in line:
+                    _commit_key()
+                    k, v = line.split(":", 1)
+                    current_key = k.strip()
+                    v_str = v.strip()
+                    if v_str in (">", "|", ">-", "|-"):
+                        current_lines = []
+                    elif v_str:
+                        current_lines = [v_str]
+                    else:
+                        current_lines = []
+                elif current_key is not None and (
+                    raw_line.startswith((" ", "\t")) or not line.strip()
+                ):
+                    current_lines.append(line.strip())
+            _commit_key()
+            return metadata, body
+
+    # Fallback without --- delimiters
+    lines = text.splitlines()
+    body_start_idx = 0
+    in_header = True
+    current_key = None
+    current_lines = []
+
+    def _commit_key_fallback() -> None:
+        nonlocal current_key, current_lines
+        if current_key is not None:
+            val = "\n".join(current_lines).strip()
+            if len(val) >= 2 and (
+                (val[0] == '"' and val[-1] == '"')
+                or (val[0] == "'" and val[-1] == "'")
+            ):
+                val = val[1:-1]
+            elif val.lower() == "true":
+                metadata[current_key] = True
+                current_key, current_lines = None, []
+                return
+            elif val.lower() == "false":
+                metadata[current_key] = False
+                current_key, current_lines = None, []
+                return
+            metadata[current_key] = val
+            current_key, current_lines = None, []
+
+    for idx, raw_line in enumerate(lines):
+        s = raw_line.strip()
+        if not s:
+            if metadata or current_key:
+                body_start_idx = idx + 1
+                break
+            continue
+        if (
+            not raw_line.startswith((" ", "\t"))
+            and ":" in s
+            and in_header
+            and not s.startswith("#")
+        ):
+            _commit_key_fallback()
+            k, v = s.split(":", 1)
+            current_key = k.strip()
+            v_str = v.strip()
+            if v_str in (">", "|", ">-", "|-"):
+                current_lines = []
+            elif v_str:
+                current_lines = [v_str]
+            else:
+                current_lines = []
+        elif current_key is not None and in_header and raw_line.startswith((" ", "\t")):
+            current_lines.append(s)
+        else:
+            in_header = False
+            body_start_idx = idx
+            break
+    _commit_key_fallback()
+
+    if metadata:
+        body = "\n".join(lines[body_start_idx:]).lstrip("\r\n")
+    return metadata, body
+
+
+def discover_full_harness(
+    workspace: Path | str,
+    gemini_config_dir: Path | str | None = None,
+    gemini_app_dir: Path | str | None = None,
+) -> dict[str, Any]:
+    """Comprehensively catalog all 8 components (c1..c8) across workspace and global Antigravity.
+
+    Cataloged components:
+    - c1_prompt: workspace AGENTS.md, GEMINI.md, and global AGENTS.md (if exists)
+    - c2_guardrails: modular rules in workspace and plugin rules with frontmatter
+    - c3_memory: LongTermMEMORY.md and memory configurations
+    - c4_tools: MCP server directories and tool schema definitions
+    - c5_subagents: subagent definitions in workspace .agents/agents
+    - c6_skills: catalog of workspace, plugin, global, and builtin skills
+    - c7_scripts: deterministic helpers in workspace scripts/ and skill scripts/
+    - c8_plugins_hooks: hooks.json, workspace plugins, and installed plugin manifests
+    """
+    workspace = Path(workspace)
+    if gemini_config_dir is None:
+        gemini_config_dir = Path.home() / ".gemini" / "config"
+    else:
+        gemini_config_dir = Path(gemini_config_dir)
+
+    if gemini_app_dir is None:
+        gemini_app_dir = Path.home() / ".gemini" / "antigravity"
+    else:
+        gemini_app_dir = Path(gemini_app_dir)
+
+    # 1. c1_prompt
+    ws_agents = workspace / "AGENTS.md"
+    ws_gemini = workspace / "GEMINI.md"
+    gl_agents = gemini_config_dir / "AGENTS.md"
+
+    c1_prompt: dict[str, Any] = {
+        "workspace_agents": {
+            "path": str(ws_agents),
+            "exists": ws_agents.is_file(),
+            "content": _read_file_safe(ws_agents),
+            "size": ws_agents.stat().st_size if ws_agents.is_file() else 0,
+        },
+        "workspace_gemini": {
+            "path": str(ws_gemini),
+            "exists": ws_gemini.is_file(),
+            "content": _read_file_safe(ws_gemini),
+            "size": ws_gemini.stat().st_size if ws_gemini.is_file() else 0,
+        },
+    }
+    if gl_agents.is_file():
+        c1_prompt["global_agents"] = {
+            "path": str(gl_agents),
+            "exists": True,
+            "content": _read_file_safe(gl_agents),
+            "size": gl_agents.stat().st_size,
+        }
+
+    # 2. c2_guardrails
+    ws_rules: list[dict[str, Any]] = []
+    plugin_rules: list[dict[str, Any]] = []
+
+    ws_rules_dir = workspace / ".agents" / "rules"
+    if ws_rules_dir.is_dir():
+        for rf in sorted(ws_rules_dir.glob("*.md")):
+            if not rf.is_file():
+                continue
+            raw = _read_file_safe(rf) or ""
+            fm, body = _parse_frontmatter(raw)
+            ws_rules.append({
+                "name": rf.stem,
+                "path": str(rf),
+                "scope": "workspace",
+                "trigger": fm.get("trigger"),
+                "description": fm.get("description", ""),
+                "frontmatter": fm,
+                "content": raw,
+                "body": body,
+            })
+
+    plugins_dir = gemini_config_dir / "plugins"
+    if plugins_dir.is_dir():
+        for p_dir in sorted(plugins_dir.iterdir()):
+            if not p_dir.is_dir():
+                continue
+            p_rules_dir = p_dir / "rules"
+            if p_rules_dir.is_dir():
+                for rf in sorted(p_rules_dir.glob("*.md")):
+                    if not rf.is_file():
+                        continue
+                    raw = _read_file_safe(rf) or ""
+                    fm, body = _parse_frontmatter(raw)
+                    plugin_rules.append({
+                        "name": rf.stem,
+                        "path": str(rf),
+                        "scope": f"plugin:{p_dir.name}",
+                        "plugin": p_dir.name,
+                        "trigger": fm.get("trigger"),
+                        "description": fm.get("description", ""),
+                        "frontmatter": fm,
+                        "content": raw,
+                        "body": body,
+                    })
+
+    c2_guardrails = {
+        "workspace_rules": ws_rules,
+        "plugin_rules": plugin_rules,
+        "rules": ws_rules + plugin_rules,
+    }
+
+    # 3. c3_memory
+    lt_mem = workspace / "LongTermMEMORY.md"
+    mem_exists = lt_mem.is_file()
+    mem_content = _read_file_safe(lt_mem) if mem_exists else None
+
+    memory_configs: list[dict[str, Any]] = []
+    for cand in [
+        "memory.json",
+        "memory.yaml",
+        "memory.yml",
+        "memory.md",
+        ".agents/memory.json",
+        ".agents/memory.yaml",
+        ".agents/memory.md",
+    ]:
+        cp = workspace / cand
+        if cp.is_file():
+            memory_configs.append({
+                "name": cp.name,
+                "path": str(cp),
+                "exists": True,
+                "content": _read_file_safe(cp),
+            })
+
+    c3_memory = {
+        "path": str(lt_mem),
+        "exists": mem_exists,
+        "content": mem_content,
+        "long_term_memory": {
+            "path": str(lt_mem),
+            "exists": mem_exists,
+            "content": mem_content,
+        },
+        "memory_configs": memory_configs,
+    }
+
+    # 4. c4_tools
+    servers: list[dict[str, Any]] = []
+    all_tools: list[dict[str, Any]] = []
+
+    mcp_dir = gemini_app_dir / "mcp"
+    if mcp_dir.is_dir():
+        for s_dir in sorted(mcp_dir.iterdir()):
+            if not s_dir.is_dir():
+                continue
+            server_tools: list[dict[str, Any]] = []
+            instructions_file = s_dir / "instructions.md"
+            instructions_text = (
+                _read_file_safe(instructions_file)
+                if instructions_file.is_file()
+                else None
+            )
+
+            for jf in sorted(s_dir.glob("*.json")):
+                if not jf.is_file():
+                    continue
+                raw = _read_file_safe(jf)
+                doc: dict[str, Any] = {}
+                if raw:
+                    try:
+                        parsed = json.loads(raw)
+                        if isinstance(parsed, dict):
+                            doc = parsed
+                    except Exception:
+                        pass
+                t_name = doc.get("name") or jf.stem
+                t_desc = doc.get("description", "")
+                tool_entry = {
+                    "name": t_name,
+                    "description": t_desc,
+                    "server": s_dir.name,
+                    "path": str(jf),
+                    "schema": doc,
+                }
+                server_tools.append(tool_entry)
+                all_tools.append(tool_entry)
+
+            servers.append({
+                "name": s_dir.name,
+                "path": str(s_dir),
+                "tools": server_tools,
+                "instructions": instructions_text,
+            })
+
+    c4_tools = {
+        "servers": servers,
+        "tools": all_tools,
+    }
+
+    # 5. c5_subagents
+    subagents: list[dict[str, Any]] = []
+    agents_dir = workspace / ".agents" / "agents"
+    if agents_dir.is_dir():
+        for f in sorted(agents_dir.glob("*.md")):
+            if not f.is_file():
+                continue
+            content = _read_file_safe(f) or ""
+            fm, body = _parse_frontmatter(content)
+            subagents.append({
+                "name": fm.get("name") or f.stem,
+                "path": str(f),
+                "description": fm.get("description", ""),
+                "frontmatter": fm,
+                "content": content,
+                "body": body,
+            })
+
+    c5_subagents = {
+        "dir": str(agents_dir),
+        "exists": agents_dir.is_dir(),
+        "subagents": subagents,
+        "agents": subagents,
+    }
+
+    # 6. c6_skills
+    def _catalog_skill(skill_md: Path, scope: str) -> dict[str, Any] | None:
+        if not skill_md.is_file():
+            return None
+        content = _read_file_safe(skill_md) or ""
+        fm, body = _parse_frontmatter(content)
+        name = fm.get("name") or skill_md.parent.name
+        desc = fm.get("description", "")
+        return {
+            "name": name,
+            "description": desc,
+            "path": str(skill_md),
+            "scope": scope,
+            "skill_dir": str(skill_md.parent),
+            "frontmatter": fm,
+            "body": body,
+        }
+
+    skills: list[dict[str, Any]] = []
+
+    # 1. workspace: workspace / .agents / skills / * / SKILL.md
+    ws_skills_dir = workspace / ".agents" / "skills"
+    if ws_skills_dir.is_dir():
+        for d in sorted(ws_skills_dir.iterdir()):
+            if d.is_dir():
+                sk = _catalog_skill(d / "SKILL.md", "workspace")
+                if sk:
+                    skills.append(sk)
+
+    # 2. plugins: gemini_config_dir / plugins / * / skills / * / SKILL.md
+    if plugins_dir.is_dir():
+        for p_dir in sorted(plugins_dir.iterdir()):
+            if p_dir.is_dir():
+                p_skills_dir = p_dir / "skills"
+                if p_skills_dir.is_dir():
+                    for d in sorted(p_skills_dir.iterdir()):
+                        if d.is_dir():
+                            sk = _catalog_skill(d / "SKILL.md", f"plugin:{p_dir.name}")
+                            if sk:
+                                skills.append(sk)
+
+    # 3. global: gemini_config_dir / skills / * / SKILL.md
+    gl_skills_dir = gemini_config_dir / "skills"
+    if gl_skills_dir.is_dir():
+        for d in sorted(gl_skills_dir.iterdir()):
+            if d.is_dir():
+                sk = _catalog_skill(d / "SKILL.md", "global")
+                if sk:
+                    skills.append(sk)
+
+    # 4. builtin: gemini_app_dir / builtin / skills / * / SKILL.md
+    builtin_skills_dir = gemini_app_dir / "builtin" / "skills"
+    if builtin_skills_dir.is_dir():
+        for d in sorted(builtin_skills_dir.iterdir()):
+            if d.is_dir():
+                sk = _catalog_skill(d / "SKILL.md", "builtin")
+                if sk:
+                    skills.append(sk)
+
+    c6_skills = {
+        "skills": skills,
+        "by_name": {s["name"]: s for s in skills},
+        "by_scope": {
+            "workspace": [s for s in skills if s["scope"] == "workspace"],
+            "global": [s for s in skills if s["scope"] == "global"],
+            "builtin": [s for s in skills if s["scope"] == "builtin"],
+            "plugin": [s for s in skills if s["scope"].startswith("plugin:")],
+        },
+    }
+
+    # 7. c7_scripts
+    ws_scripts: list[dict[str, Any]] = []
+    skill_scripts: list[dict[str, Any]] = []
+
+    # workspace scripts in workspace / scripts / *.py
+    top_scripts_dir = workspace / "scripts"
+    if top_scripts_dir.is_dir():
+        for f in sorted(top_scripts_dir.glob("*.py")):
+            if f.is_file():
+                ws_scripts.append({
+                    "name": f.name,
+                    "path": str(f),
+                    "scope": "workspace",
+                    "skill": None,
+                })
+
+    # skill scripts in workspace skills
+    if ws_skills_dir.is_dir():
+        for sd in sorted(ws_skills_dir.iterdir()):
+            if sd.is_dir():
+                scr_dir = sd / "scripts"
+                if scr_dir.is_dir():
+                    for sf in sorted(scr_dir.iterdir()):
+                        if sf.is_file():
+                            skill_scripts.append({
+                                "name": sf.name,
+                                "path": str(sf),
+                                "scope": "workspace",
+                                "skill": sd.name,
+                            })
+
+    # skill scripts in other skills (plugin, global, builtin)
+    for sk in skills:
+        if sk["scope"] != "workspace":
+            s_path = Path(sk["skill_dir"]) / "scripts"
+            if s_path.is_dir():
+                for sf in sorted(s_path.iterdir()):
+                    if sf.is_file():
+                        skill_scripts.append({
+                            "name": sf.name,
+                            "path": str(sf),
+                            "scope": sk["scope"],
+                            "skill": sk["name"],
+                        })
+
+    c7_scripts = {
+        "scripts": ws_scripts + skill_scripts,
+        "workspace_scripts": ws_scripts,
+        "skill_scripts": skill_scripts,
+    }
+
+    # 8. c8_plugins_hooks
+    hooks_file = workspace / "hooks.json"
+    hooks_exists = hooks_file.is_file()
+    hooks_content = _read_file_safe(hooks_file) if hooks_exists else None
+    hooks_valid = False
+    hooks_data = None
+    if hooks_content:
+        try:
+            parsed = json.loads(hooks_content)
+            if isinstance(parsed, dict):
+                hooks_data = parsed
+                hooks_valid = True
+        except Exception:
+            pass
+
+    ws_plugins_dir = workspace / "plugins"
+    ws_plugins_entries = []
+    if ws_plugins_dir.is_dir():
+        ws_plugins_entries = [e.name for e in sorted(ws_plugins_dir.iterdir())]
+
+    installed_plugins: list[dict[str, Any]] = []
+    if plugins_dir.is_dir():
+        for p_dir in sorted(plugins_dir.iterdir()):
+            if not p_dir.is_dir():
+                continue
+            p_manifest = p_dir / "plugin.json"
+            p_name = p_dir.name
+            p_version = None
+            p_desc = ""
+            p_data = None
+            if p_manifest.is_file():
+                raw_p = _read_file_safe(p_manifest)
+                if raw_p:
+                    try:
+                        p_data = json.loads(raw_p)
+                        if isinstance(p_data, dict):
+                            p_name = p_data.get("name") or p_name
+                            p_version = p_data.get("version")
+                            p_desc = p_data.get("description", "")
+                    except Exception:
+                        pass
+            installed_plugins.append({
+                "name": p_name,
+                "version": p_version,
+                "description": p_desc,
+                "path": str(p_dir),
+                "manifest": p_data,
+            })
+
+    c8_plugins_hooks = {
+        "hooks": {
+            "path": str(hooks_file),
+            "exists": hooks_exists,
+            "valid_json": hooks_valid,
+            "content": hooks_content,
+            "data": hooks_data,
+        },
+        "workspace_plugins": {
+            "path": str(ws_plugins_dir),
+            "exists": ws_plugins_dir.is_dir(),
+            "entries": ws_plugins_entries,
+        },
+        "installed_plugins": installed_plugins,
+        "plugins": installed_plugins,
+    }
+
+    return {
+        "workspace": str(workspace),
+        "c1_prompt": c1_prompt,
+        "c2_guardrails": c2_guardrails,
+        "c3_memory": c3_memory,
+        "c4_tools": c4_tools,
+        "c5_subagents": c5_subagents,
+        "c6_skills": c6_skills,
+        "c7_scripts": c7_scripts,
+        "c8_plugins_hooks": c8_plugins_hooks,
+    }
+
+
 _AGY_INSTALL_MODES = (
     "antigravity_workspace",
     "antigravity_root",
@@ -652,6 +1204,15 @@ class AntigravitySubstrate:
                 f"Filesystem write check failed in temp directory {tempfile.gettempdir()}: {e}"
             )
 
+    def discover(
+        self,
+        workspace: Path | str,
+        gemini_config_dir: Path | str | None = None,
+        gemini_app_dir: Path | str | None = None,
+    ) -> dict[str, Any]:
+        """Discover the 8-component Antigravity harness for a workspace."""
+        return discover_full_harness(workspace, gemini_config_dir, gemini_app_dir)
+
 
 __all__ = [
     "ANTIGRAVITY_SURFACE",
@@ -660,6 +1221,7 @@ __all__ = [
     "check_hooks",
     "check_antigravity_hooks",
     "check_rules",
+    "discover_full_harness",
     "discover_transcripts",
     "read_trajectory",
 ]
