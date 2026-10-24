@@ -15,7 +15,6 @@
 """Tests for Antigravity plugin and skill bridge packaging."""
 
 import json
-import re
 import unittest
 from pathlib import Path
 
