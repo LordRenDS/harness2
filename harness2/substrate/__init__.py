@@ -12,12 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The two solver substrates behind one interface (substrate/base.py).
+"""Solver substrates behind one interface (substrate/base.py).
 
-`OpencodeSubstrate` carries OPENCODE_SURFACE and three install modes; `CodexSubstrate`
-carries CODEX_SURFACE and one. Benchmark adapters supply the launcher body.
+`OpencodeSubstrate` carries OPENCODE_SURFACE; `CodexSubstrate` carries CODEX_SURFACE;
+`ANTIGRAVITY_SURFACE` provides the Google Antigravity surface specification.
+Benchmark adapters supply the launcher body.
 """
 
+from .antigravity import ANTIGRAVITY_SURFACE
 from .base import Install, Launcher, RunRequest, Substrate
 from .codex import CODEX_SURFACE, CodexSubstrate
 from .opencode import OPENCODE_SURFACE, OpencodeSubstrate
@@ -31,4 +33,5 @@ __all__ = [
     "OPENCODE_SURFACE",
     "CodexSubstrate",
     "CODEX_SURFACE",
+    "ANTIGRAVITY_SURFACE",
 ]

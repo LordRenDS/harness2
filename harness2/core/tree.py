@@ -27,6 +27,7 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 Tree = dict[str, str]
 
@@ -56,12 +57,15 @@ class SurfaceSpec:
     hook_events: frozenset[str] = frozenset()
     compile_skill_scripts: bool = False
     reject_empty_always_on: bool = False
+    rules_dir: str | None = None
 
     stubs: tuple[tuple[str, str], ...] = ()
 
 
 @lru_cache(maxsize=8)
-def _res(surface_name: str, skill_dir: str, plugin_dir: str | None) -> dict[str, re.Pattern]:
+def _res(
+    surface_name: str, skill_dir: str, plugin_dir: str | None, rules_dir: str | None = None
+) -> dict[str, re.Pattern]:
     sd = re.escape(skill_dir)
     out = {
         "skill": re.compile(rf"{sd}/({_NAME})/SKILL\.md"),
@@ -71,12 +75,20 @@ def _res(surface_name: str, skill_dir: str, plugin_dir: str | None) -> dict[str,
         "script_ref": re.compile(rf"(?:python3?\s+)((?:{sd}/[\w\-]+/)?scripts/[\w.\-]+\.py)"),
     }
     if plugin_dir is not None:
-        out["plugin"] = re.compile(rf"{re.escape(plugin_dir)}/({_NAME})\.ts")
+        if surface_name == "antigravity":
+            out["plugin"] = re.compile(rf"{re.escape(plugin_dir)}/(?:{_NAME}\.ts|{_NAME}/.+)")
+        else:
+            out["plugin"] = re.compile(rf"{re.escape(plugin_dir)}/({_NAME})\.ts")
+    if rules_dir is not None:
+        out["rule"] = re.compile(rf"{re.escape(rules_dir)}/([A-Za-z0-9_\-]+)\.md")
     return out
 
 
 def _rx(surface: SurfaceSpec) -> dict[str, re.Pattern]:
-    return _res(surface.name, surface.skill_dir, surface.plugin_dir)
+    rules_dir = surface.rules_dir
+    if rules_dir is None and surface.name == "antigravity":
+        rules_dir = ".agents/rules"
+    return _res(surface.name, surface.skill_dir, surface.plugin_dir, rules_dir)
 
 
 def normalize_rel(rel: str) -> str:
@@ -107,6 +119,8 @@ def is_allowed(surface: SurfaceSpec, rel: str) -> bool:
         or r["script"].fullmatch(rel)
     ):
         return True
+    if "rule" in r and r["rule"].fullmatch(rel):
+        return True
     return "plugin" in r and bool(r["plugin"].fullmatch(rel))
 
 
@@ -117,6 +131,13 @@ def skill_names(surface: SurfaceSpec, tree: Tree) -> list[str]:
 
 def subagent_names(surface: SurfaceSpec, tree: Tree) -> list[str]:
     rx = _rx(surface)["subagent"]
+    return sorted({m.group(1) for rel in tree if (m := rx.fullmatch(rel))})
+
+
+def rule_names(surface: SurfaceSpec, tree: Tree) -> list[str]:
+    rx = _rx(surface).get("rule")
+    if rx is None:
+        return []
     return sorted({m.group(1) for rel in tree if (m := rx.fullmatch(rel))})
 
 
@@ -137,7 +158,7 @@ def read_tree(surface: SurfaceSpec, d: Path | str, *, rejected: list[str] | None
     for p in sorted(d.rglob("*")):
         if not p.is_file() or "__pycache__" in p.parts:
             continue
-        rel = str(p.relative_to(d))
+        rel = p.relative_to(d).as_posix()
         if rel in stubs:
             continue
         if not is_allowed(surface, rel):
@@ -164,7 +185,7 @@ def write_tree(surface: SurfaceSpec, tree: Tree, dest: Path | str, *, stubs: boo
     for p in sorted(dest.rglob("*"), reverse=True):
         if not p.is_file():
             continue
-        rel = str(p.relative_to(dest))
+        rel = p.relative_to(dest).as_posix()
         if is_allowed(surface, rel) or rel in stub_set:
             p.unlink()
     for a in surface.always_on:
@@ -213,10 +234,83 @@ def autotrigger(surface: SurfaceSpec, tree: Tree, *, always_on_max: int | None =
     return fixed
 
 
+def _check_hook_handler(hf: str | None, loc: str, h: Any, errs: list[str]) -> None:
+    if not isinstance(h, dict):
+        errs.append(f"{hf}: {loc} hook handler must be an object")
+        return
+    htype = h.get("type", "command")
+    if htype != "command":
+        errs.append(
+            f'{hf}: {loc} hook type must be "command" — '
+            f"async/prompt/agent hooks are skipped as 'not supported yet'"
+        )
+    elif not str(h.get("command", "")).strip():
+        errs.append(f"{hf}: {loc} has an empty `command`")
+    if "timeout" in h and not isinstance(h["timeout"], (int, float)):
+        errs.append(f"{hf}: {loc} timeout must be a number")
+
+
+def check_antigravity_hooks(surface: SurfaceSpec, src: str, errs: list[str]) -> None:
+    """Validate Antigravity hooks.json against the schema Antigravity supports."""
+    hf = surface.hooks_file
+    try:
+        doc = json.loads(src)
+    except json.JSONDecodeError as exc:
+        errs.append(f"{hf} is not valid JSON: {exc}")
+        return
+    if not isinstance(doc, dict) or not doc:
+        errs.append(f"{hf} must be a non-empty JSON object")
+        return
+
+    # Check if doc is wrapped in {"hooks": {<Event>: [...]}}
+    if "hooks" in doc and isinstance(doc["hooks"], dict):
+        hook_configs = {"_top": doc["hooks"]}
+    elif any(k in surface.hook_events for k in doc):
+        hook_configs = {"_top": doc}
+    else:
+        hook_configs = doc
+
+    for hook_name, hook_spec in hook_configs.items():
+        if not isinstance(hook_spec, dict):
+            errs.append(f"{hf}: hook entry {hook_name!r} must be an object")
+            continue
+        for event, entries in hook_spec.items():
+            if event == "enabled":
+                if not isinstance(entries, bool):
+                    errs.append(f"{hf}: {hook_name}.enabled must be a boolean")
+                continue
+            if event not in surface.hook_events:
+                errs.append(
+                    f"{hf}: unknown event {event!r}; the framework dispatches "
+                    f"{', '.join(sorted(surface.hook_events))} (PascalCase)"
+                )
+                continue
+            if not isinstance(entries, list):
+                errs.append(f"{hf}: {event} must map to a LIST of entries")
+                continue
+            for i, entry in enumerate(entries):
+                if not isinstance(entry, dict):
+                    errs.append(f"{hf}: {event}[{i}] must be an object")
+                    continue
+                if "hooks" in entry:
+                    if not isinstance(entry["hooks"], list):
+                        errs.append(f"{hf}: {event}[{i}] needs a `hooks` list")
+                        continue
+                    for h in entry["hooks"]:
+                        _check_hook_handler(hf, f"{event}[{i}]", h, errs)
+                elif "command" in entry:
+                    _check_hook_handler(hf, f"{event}[{i}]", entry, errs)
+                else:
+                    errs.append(f"{hf}: {event}[{i}] must contain 'hooks' or 'command'")
+
+
 def check_hooks(surface: SurfaceSpec, src: str, errs: list[str]) -> None:
     """Validate the hooks file against the schema the framework dispatches; a malformed one
     never fires rather than erroring, so the shape is enforced where the proposer sees it.
     """
+    if surface.name == "antigravity":
+        check_antigravity_hooks(surface, src, errs)
+        return
     hf = surface.hooks_file
     try:
         doc = json.loads(src)
@@ -252,7 +346,6 @@ def check_hooks(surface: SurfaceSpec, src: str, errs: list[str]) -> None:
 
 
 def _py_compiles(rel: str, src: str, errs: list[str]) -> None:
-
     try:
         compile(src, rel, "exec")
     except (SyntaxError, ValueError) as exc:
@@ -264,9 +357,30 @@ def _py_compiles(rel: str, src: str, errs: list[str]) -> None:
         errs.append(f"{rel} does not compile: {detail[:160]}")
 
 
+def check_rules(surface: SurfaceSpec, tree: Tree, errs: list[str]) -> list[str]:
+    """Append every rule problem; return the rule names."""
+    rules = rule_names(surface, tree)
+    rules_dir = surface.rules_dir or (".agents/rules" if surface.name == "antigravity" else None)
+    if rules_dir is None:
+        return []
+    for name in rules:
+        rel = f"{rules_dir}/{name}.md"
+        src = tree.get(rel, "")
+        if len(src.encode("utf-8")) > surface.always_on_max:
+            errs.append(
+                f"{rel} is {len(src.encode('utf-8'))} bytes, over the {surface.always_on_max} cap; "
+                f"rule files must remain concise to avoid context bloat"
+            )
+    return rules
+
+
 def _check_skills(surface: SurfaceSpec, tree: Tree, body: str, errs: list[str]) -> list[str]:
     """Append every skill-frontmatter and untriggered-skill problem; return the skill names."""
     skills = skill_names(surface, tree)
+    r = _rx(surface)
+    rules_dir = getattr(surface, "rules_dir", None) or (".agents/rules" if surface.name == "antigravity" else None)
+    rule_texts = [tree[f"{rules_dir}/{rn}.md"] for rn in rule_names(surface, tree)] if (rules_dir and "rule" in r) else []
+    all_trigger_text = body + "\n" + "\n".join(rule_texts)
     for name in skills:
         fm = tree[f"{surface.skill_dir}/{name}/SKILL.md"][:600]
         if not re.search(r"^description:\s*\S", fm, re.M):
@@ -289,7 +403,7 @@ def _check_skills(surface: SurfaceSpec, tree: Tree, body: str, errs: list[str]) 
                 f"trigger line naming `{name}` stops matching; drop the `name:` line "
                 f"or make it `name: {name}`"
             )
-        if name not in body:
+        if name not in all_trigger_text:
             errs.append(
                 f"skill '{name}' is never named in the always-on text, so the agent "
                 f"will not know to invoke it — an untriggered skill is dead weight. "
@@ -360,6 +474,7 @@ def validate(
 
     skills = _check_skills(surface, tree, body, errs)
     subs = _check_subagents(surface, tree, allow_subagents, errs)
+    rules = check_rules(surface, tree, errs) if "rule" in r else []
 
     for rel, src in tree.items():
         if r["script"].fullmatch(rel) or (
@@ -383,11 +498,16 @@ def validate(
         "sub_agents": len(subs),
         "scripts": sum(1 for rel in tree if r["script"].fullmatch(rel)),
     }
+    if "rule" in r:
+        out["rules"] = len(rules)
     if surface.plugin_dir is not None:
         out["plugins"] = sum(1 for rel in tree if r["plugin"].fullmatch(rel))
     if surface.hooks_file is not None:
         out["hooks"] = 1 if surface.hooks_file in tree else 0
     return out
+
+
+validate_tree = validate
 
 
 def diff_summary(surface: SurfaceSpec, before: Tree, after: Tree) -> dict:
