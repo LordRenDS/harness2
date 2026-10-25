@@ -209,9 +209,9 @@ In addition to benchmark evaluation with OpenCode (`oc`) and Codex (`cx`), Harne
   harness2-inspect --workspace . --history 5 --json
   ```
 - **`harness2-tune`**: Unified 3-tier Antigravity workspace optimization CLI with strict quota governance:
-  - `harness2-tune prepare`: Inspects workspace transcripts, stages the two-tier Experience Library, and builds an evidence `ContextTree` (`context/`) and `INV.mission.md` / `DOM.mission.md` briefs (0 headless sessions).
+  - `harness2-tune prepare`: Inspects workspace transcripts, stages the two-tier Experience Library, and builds an evidence `ContextTree` (`context/`) and `MISSION_INV.md` / `MISSION_DOM.md` briefs (0 headless sessions).
   - `harness2-tune validate`: Validates proposed `c1`..`c8` edits against `ANTIGRAVITY_SURFACE` schema/size constraints (`--autotrigger` injects missing skill triggers into `AGENTS.md`) and computes a unified diff.
-  - `harness2-tune probe --approve-quota`: Runs an isolated Tier 3 probe rollout via headless `agy.exe chat --mode agent` (1 session; blocked unless `--approve-quota` is passed).
+  - `harness2-tune probe --approve-quota`: Runs an isolated Tier 3 probe rollout via headless `agy.exe -p ... --mode auto --output-format stream-json` (1 session; blocked unless `--approve-quota` is passed).
   - `harness2-tune apply`: Applies validated harness edits to `--scope project` (`.agents/`) or `--scope global` (`~/.gemini/config/`) and records structured lessons into the Experience Library.
   - `harness2-tune run --approve-quota`: Executes the full multi-candidate `parallel` or `sequential` recursion loop (`7k` headless `agy.exe` sessions; requires `--approve-quota`).
 
@@ -221,7 +221,7 @@ In addition to benchmark evaluation with OpenCode (`oc`) and Codex (`cx`), Harne
   1. **Project Tier**: `<workspace>/.agents/library/<domain>/`
   2. **Global Tier**: `~/.gemini/config/harness-library/<domain>/`
   During `prepare` and `run`, both tiers are merged so project-specific adaptations override global defaults while cross-project lessons remain reusable.
-- **Antigravity Plugin (`plugins/harness-optimizer` `v0.2.0`)**: Bundles the `harness-tune` skill, `harness-architect` subagent, always-on cost-hierarchy rules, conditional `tune-triggers` rule, and `hooks/hooks.json` lifecycle integration for in-session self-improvement.
+- **Antigravity Plugin (`plugins/harness-optimizer` `v0.2.0`)**: Bundles `plugin.json`, the `skills/harness-tune/SKILL.md` 5-phase workflow skill, always-on `rules/AGENTS.md` cost-hierarchy rules, and conditional `rules/tune-triggers.md` rules for in-session self-improvement.
 
 ## Citation
 

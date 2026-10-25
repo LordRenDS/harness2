@@ -39,7 +39,7 @@ Harness² (`harness2`) is a plug-and-play framework for **recursive agent harnes
 - **`run.py` / `run_sweep.py` (`harness2`)**: Benchmark adaptation sweep runner, complemented by `judge.py` (`harness2-judge`), `report.py` (`harness2-report`), `setup.py` (`harness2-setup`), `check.py` (`harness2-check`), `demo.py` (`harness2-demo`), and `bridge.py` (`harness2-bridge`).
 
 ### `plugins/harness-optimizer/` — Antigravity Plugin (`v0.2.0`)
-- Self-contained Antigravity plugin packaging `skills/harness-tune/SKILL.md`, `agents/harness-architect.md`, `rules/AGENTS.md`, `rules/tune-triggers.md`, and `hooks/hooks.json`.
+- Self-contained Antigravity plugin packaging `plugin.json`, `skills/harness-tune/SKILL.md`, `rules/AGENTS.md`, and `rules/tune-triggers.md`.
 
 ---
 
