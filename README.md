@@ -44,8 +44,9 @@ harnesses, with gains of up to 11.5 points on WorkBuddy-Bench, 4.5 points on
 JobBench, and 11.8 percentage points on LAB's partial pass rate. Increasing the
 task-level recursion budget brings further gains.
 
-The release supports **parallel and sequential recursion**, **OpenCode and
-Codex executors**, and **JobBench, LAB, and WorkBuddy-Bench**.
+The release supports **parallel and sequential recursion**, **OpenCode (`oc`),
+Codex (`cx`), and Google Antigravity (`ag`) executors**, and **JobBench, LAB,
+and WorkBuddy-Bench**.
 
 ## Video overview
 
@@ -60,6 +61,7 @@ https://github.com/user-attachments/assets/76b10548-b14b-4c8f-9aa5-a93662df4d56
 - [Experiments](#experiments)
 - [Web access](#web-access)
 - [Results and resume](#results-and-resume)
+- [Google Antigravity Integration (harness2-tune)](#google-antigravity-integration-harness2-tune)
 - [Citation](#citation)
 - [Contributing](#contributing)
 - [License](#license)
@@ -156,7 +158,8 @@ through successive Propose–Probe–Compose steps.
 | `--k 1` | One Propose–Probe–Compose step |
 | `--k K --mode parallel` | Probe `K` general and `K` domain-specific candidates, then produce `K` compositions |
 | `--k K --mode sequential` | Refine the harness through `K` successive steps |
-| `--substrate cx` | Use Codex instead of the default OpenCode executor |
+| `--substrate cx` | Use Codex instead of the default OpenCode (`oc`) executor |
+| `--substrate ag` | Use the Google Antigravity (`ag` / `agy` / `antigravity`) substrate and ecosystem |
 
 After each task, harnessing-level recursion retains the adopted harness and
 evidence-supported lessons to guide future refinement. See the
@@ -179,6 +182,46 @@ reflection notes, and evaluation results.
 Repeat the same command to resume. Use a new `HARNESS2_RUNS_DIR` when changing
 models or task selection. See [results and resume](docs/EXPERIMENTS.md#results-and-resume)
 for details; each command also supports `--help`.
+
+## Google Antigravity Integration (harness2-tune)
+
+In addition to benchmark evaluation with OpenCode (`oc`) and Codex (`cx`), Harness² provides native support for the **Google Antigravity (`ag` / `agy` / `antigravity`)** substrate and live workspace tuning ecosystem.
+
+### Eight Antigravity Customization Surfaces (`c1`..`c8`)
+
+`ANTIGRAVITY_SURFACE` maps the 8 Harness² components directly to Antigravity's workspace and global configuration files (enforcing the 24,000-byte per-file cap on always-on files):
+
+| Component | Role | Antigravity Surface Files |
+|---|---|---|
+| `c1` | System Prompt | `AGENTS.md`, `GEMINI.md`, `.agents/AGENTS.md`, `.agents/GEMINI.md` |
+| `c2` | Guardrails & Rules | `.agents/rules/*.md` (YAML frontmatter: `trigger: always_on \| model_decision \| glob \| manual`) |
+| `c3` | Memory | `LongTermMEMORY.md`, `.agents/LongTermMEMORY.md` |
+| `c4` | Tool Guidance (MCP) | `mcp_config.json`, `.agents/mcp_config.json` (`mcpServers` schema) |
+| `c5` | Subagents | `.agents/agents/*.md` (YAML frontmatter: `name`, `description`, `tools`, `model`) |
+| `c6` | Skills | `.agents/skills/*/SKILL.md` (`description` required) + `skills.json` |
+| `c7` | Helper Scripts | `scripts/*.py`, `.agents/skills/*/scripts/*.py` |
+| `c8` | Hooks & Plugins | `.agents/hooks.json`, `hooks.json` (`PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation`, `SessionStart`, `SubagentStart`, `SubagentStop`, `UserPromptSubmit`, `PermissionRequest`, `Stop`), `plugins/*` (`plugin.json` manifest) + `plugins.json` |
+
+### CLI Tools: `harness2-inspect` and `harness2-tune`
+
+- **`harness2-inspect`**: Deterministic session trajectory and workspace diagnostic tool. Inspects single or multi-session (`--history N`) transcripts, detects tool failures, retry loops, user corrections, and cross-session defect trends, and recommends orthogonal **INV** (task-invariant) and **DOM** (domain-specific) levers.
+  ```bash
+  harness2-inspect --workspace . --history 5 --json
+  ```
+- **`harness2-tune`**: Unified 3-tier Antigravity workspace optimization CLI with strict quota governance:
+  - `harness2-tune prepare`: Inspects workspace transcripts, stages the two-tier Experience Library, and builds an evidence `ContextTree` (`context/`) and `INV.mission.md` / `DOM.mission.md` briefs (0 headless sessions).
+  - `harness2-tune validate`: Validates proposed `c1`..`c8` edits against `ANTIGRAVITY_SURFACE` schema/size constraints (`--autotrigger` injects missing skill triggers into `AGENTS.md`) and computes a unified diff.
+  - `harness2-tune probe --approve-quota`: Runs an isolated Tier 3 probe rollout via headless `agy.exe chat --mode agent` (1 session; blocked unless `--approve-quota` is passed).
+  - `harness2-tune apply`: Applies validated harness edits to `--scope project` (`.agents/`) or `--scope global` (`~/.gemini/config/`) and records structured lessons into the Experience Library.
+  - `harness2-tune run --approve-quota`: Executes the full multi-candidate `parallel` or `sequential` recursion loop (`7k` headless `agy.exe` sessions; requires `--approve-quota`).
+
+### Two-Tier Experience Library & `plugins/harness-optimizer` (`v0.2.0`)
+
+- **Two-Tier Experience Library**: Stores adopted harness snapshots and structured `EXPERIENCE.md` / `INDEX.md` entries (`Case`, `Cue`, `Edit`, `Verdict`, `Confidence`, `Lesson`, `Evidence`) across:
+  1. **Project Tier**: `<workspace>/.agents/library/<domain>/`
+  2. **Global Tier**: `~/.gemini/config/harness-library/<domain>/`
+  During `prepare` and `run`, both tiers are merged so project-specific adaptations override global defaults while cross-project lessons remain reusable.
+- **Antigravity Plugin (`plugins/harness-optimizer` `v0.2.0`)**: Bundles the `harness-tune` skill, `harness-architect` subagent, always-on cost-hierarchy rules, conditional `tune-triggers` rule, and `hooks/hooks.json` lifecycle integration for in-session self-improvement.
 
 ## Citation
 
