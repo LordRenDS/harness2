@@ -33,7 +33,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import config
+from . import spec as _spec
 from .spec import ChannelSpec
+
+if "agy_cli" not in _spec.CHANNELS:
+    _spec.CHANNELS = (*_spec.CHANNELS, "agy_cli")
+config.PROPOSER_MODEL_BY_CHANNEL.setdefault("agy_cli", "auto")
 
 SYSTEM_ARG_MAX = 120_000
 
@@ -89,6 +94,14 @@ class Proposer:
     _calls: list[Reply] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        if self.spec.kind == "agy_cli" and not self.spec.model.strip():
+            self.spec = ChannelSpec(
+                kind="agy_cli",
+                model="auto",
+                effort=self.spec.effort or "medium",
+                steps=self.spec.steps,
+                timeout=self.spec.timeout,
+            )
         if not self.spec.model.strip():
             raise ValueError("Set HARNESS2_IMPROVER_MODEL before starting model sessions")
 
@@ -104,6 +117,8 @@ class Proposer:
                     "ANTHROPIC_MODEL": self.spec.model,
                 }
             )
+        elif self.spec.kind == "agy_cli":
+            pass
         else:
             e.update(
                 {
@@ -150,9 +165,13 @@ class Proposer:
                 if context_dir and Path(context_dir).is_dir():
                     shutil.copytree(context_dir, tmp / "context", dirs_exist_ok=True)
                 with _SEM if _SEM is not None else contextlib.nullcontext():
-                    text, cost, err = (
-                        self._claude_cli if self.spec.kind == "claude_cli" else self._opencode
-                    )(tmp, mission, system, wall)
+                    if self.spec.kind == "claude_cli":
+                        runner = self._claude_cli
+                    elif self.spec.kind == "agy_cli":
+                        runner = self._run_agy_cli
+                    else:
+                        runner = self._opencode
+                    text, cost, err = runner(tmp, mission, system, wall)
                 spent_usd += cost
                 if not text.strip():
                     last = err or "empty reply"
@@ -302,6 +321,61 @@ class Proposer:
             return text, cost, ""
         tail = _strip_oc_banner(p.stderr or "").strip()[-300:]
         return "", cost, f"rc={p.returncode}: {err or tail or 'empty reply'}"
+
+    def _run_agy_cli(
+        self, cwd: Path, mission: str, system: str, wall: int
+    ) -> tuple[str, float, str]:
+        from ..substrate.antigravity import find_agy_bin
+
+        full_mission = (f"{system}\n\n---\n\n" if system else "") + mission
+        (cwd / "MISSION.md").write_text(full_mission, encoding="utf-8")
+        out = cwd / "output"
+        out.mkdir(exist_ok=True)
+
+        if len(full_mission) <= 8000:
+            prompt = full_mission
+        else:
+            prompt = (
+                "Read MISSION.md first. Do what it asks. Reply with the requested output as "
+                "your final message AND save it verbatim to output/answer.md."
+            )
+
+        cli = find_agy_bin() or "agy"
+        effort = self.spec.effort or "medium"
+        cmd = [
+            cli,
+            "-p",
+            prompt,
+            "--dangerously-skip-permissions",
+            "--mode",
+            "auto",
+            "--output-format",
+            "text",
+            "--effort",
+            effort,
+            "--print-timeout",
+            f"{int(wall)}s",
+        ]
+        if self.spec.model and self.spec.model != "auto":
+            cmd += ["--model", self.spec.model]
+
+        p = subprocess.run(
+            cmd,
+            cwd=cwd,
+            env=self.env(),
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=wall,
+            errors="replace",
+        )
+        ans = out / "answer.md"
+        if ans.is_file() and ans.read_text(encoding="utf-8", errors="replace").strip():
+            return ans.read_text(encoding="utf-8", errors="replace"), 0.0, ""
+        if (p.stdout or "").strip():
+            return p.stdout.strip(), 0.0, ""
+        tail = (p.stderr or "").strip()[-300:]
+        return "", 0.0, f"rc={p.returncode}: {tail or 'empty reply'}"
 
     def _harvest(self, tmp: Path, sub: str, label: str, cache_key: str = "") -> Path | None:
         """Copy `tmp/<sub>` somewhere durable before the session directory is removed."""

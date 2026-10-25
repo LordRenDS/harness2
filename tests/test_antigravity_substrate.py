@@ -23,13 +23,20 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from harness2.cli._common import SUBSTRATES
 from harness2.core import runmark as RM
+from harness2.core.proposer import ChannelSpec, Proposer
 from harness2.substrate import (
     ANTIGRAVITY_SURFACE,
     AntigravitySubstrate,
     Install,
     RunRequest,
     Substrate,
+)
+from harness2.substrate.antigravity import (
+    find_agy_bin,
+    parse_agy_stream_output,
+    read_trajectory,
 )
 
 
@@ -217,6 +224,193 @@ class AntigravitySubstrateTests(unittest.TestCase):
         self.assertIn("[USER] Hello agent", rendered)
         self.assertIn("[ACTION] run_command", rendered)
         self.assertIn("[OBSERVATION] file1.txt", rendered)
+
+    def test_find_agy_bin_and_parse_stream_output(self):
+        with patch.dict("os.environ", {"AGY_BIN": "/custom/bin/agy"}, clear=False):
+            self.assertEqual(find_agy_bin(), "/custom/bin/agy")
+
+        with patch.dict("os.environ", {"AGY_BIN": ""}, clear=False):
+            with patch("shutil.which", side_effect=lambda name: "/usr/local/bin/agy" if name == "agy" else None):
+                self.assertEqual(find_agy_bin(), "/usr/local/bin/agy")
+
+        stream_lines = [
+            json.dumps({
+                "type": "assistant",
+                "thinking": "Analyzing workspace structure",
+                "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest -q"}}],
+            }),
+            json.dumps({
+                "type": "TOOL_RESPONSE",
+                "status": "DONE",
+                "content": "2 passed in 0.12s",
+            }),
+            json.dumps({
+                "role": "assistant",
+                "text": "Tests are green.",
+            }),
+        ]
+        steps = parse_agy_stream_output("\n".join(stream_lines), prompt="Run unit tests")
+        self.assertEqual(steps[0]["type"], "USER_INPUT")
+        self.assertEqual(steps[0]["content"], "Run unit tests")
+        self.assertEqual(steps[0]["step_index"], 0)
+
+        run_dir = self.tmp_path / "parsed_run"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "transcript.jsonl").write_text(
+            "\n".join(json.dumps(s) for s in steps) + "\n", encoding="utf-8"
+        )
+        traj = read_trajectory(run_dir)
+        self.assertIn("[USER] Run unit tests", traj)
+        self.assertIn("[THINK] Analyzing workspace structure", traj)
+        self.assertIn("[ACTION] run_command", traj)
+        self.assertIn("[OBSERVATION] 2 passed in 0.12s", traj)
+        self.assertIn("[THINK] Tests are green.", traj)
+
+        # Plain text fallback
+        plain_steps = parse_agy_stream_output("Hello plain output\nLine two", prompt="Prompt")
+        self.assertEqual(len(plain_steps), 2)
+        self.assertEqual(plain_steps[1]["type"], "PLANNER_RESPONSE")
+        self.assertIn("Hello plain output", plain_steps[1]["content"])
+
+    def test_execute_runs_headless_agy_and_writes_transcript(self):
+        runs_root = self.tmp_path / "agy_runs"
+        ws_root = self.tmp_path / "workspace"
+        ws_root.mkdir(parents=True, exist_ok=True)
+        (ws_root / "app.py").write_text("print('ok')\n", encoding="utf-8")
+
+        sub = AntigravitySubstrate(
+            runs_root=runs_root,
+            run_agy=True,
+            workspace_root=ws_root,
+            effort="high",
+        )
+        tree_dir = self._create_sample_tree()
+        install = sub.materialise(
+            tree_dir,
+            None,
+            {
+                "task_prompt": "Fix the bug in app.py",
+                "test_cmd": "pytest -q",
+                "effort": "medium",
+            },
+        )
+
+        recorded_cmds: list[list[str] | str] = []
+
+        def fake_subprocess_run(cmd, *args, **kwargs):
+            recorded_cmds.append(cmd)
+            if isinstance(cmd, list) and any("agy" in str(c) for c in cmd):
+                stdout = "\n".join([
+                    json.dumps({
+                        "type": "PLANNER_RESPONSE",
+                        "thinking": "Inspecting app.py",
+                        "tool_calls": [{"name": "read_file", "args": {"Path": "app.py"}}],
+                    }),
+                    json.dumps({
+                        "type": "TOOL_RESPONSE",
+                        "status": "DONE",
+                        "content": "print('ok')",
+                    }),
+                    json.dumps({
+                        "role": "assistant",
+                        "content": "Everything looks good.",
+                    }),
+                ])
+                return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+            # test_cmd execution
+            return SimpleNamespace(returncode=0, stdout="1 passed\n", stderr="")
+
+        with patch("harness2.substrate.antigravity.find_agy_bin", return_value="agy.exe"):
+            with patch("harness2.substrate.antigravity.subprocess.run", side_effect=fake_subprocess_run):
+                dirs = sub.execute("task-headless", install, ["run_1"], timeout=180)
+
+        self.assertEqual(len(dirs), 1)
+        run_dir = dirs[0]
+        self.assertTrue((run_dir / "app.py").is_file())
+        self.assertTrue((run_dir / "AGENTS.md").is_file())
+        self.assertTrue((run_dir / "transcript.jsonl").is_file())
+        self.assertTrue((run_dir / "test_result.json").is_file())
+
+        agy_cmd = recorded_cmds[0]
+        self.assertIsInstance(agy_cmd, list)
+        self.assertEqual(agy_cmd[0], "agy.exe")
+        self.assertIn("-p", agy_cmd)
+        self.assertIn("Fix the bug in app.py", agy_cmd)
+        self.assertIn("--dangerously-skip-permissions", agy_cmd)
+        self.assertIn("--mode", agy_cmd)
+        self.assertIn("stream-json", agy_cmd)
+        self.assertIn("medium", agy_cmd)
+        self.assertIn("180s", agy_cmd)
+
+        traj = sub.read_trajectory(run_dir)
+        self.assertIn("[USER] Fix the bug in app.py", traj)
+        self.assertIn("[THINK] Inspecting app.py", traj)
+        self.assertIn("[ACTION] read_file", traj)
+        self.assertIn("[OBSERVATION] print('ok')", traj)
+
+        test_res = json.loads((run_dir / "test_result.json").read_text(encoding="utf-8"))
+        self.assertTrue(test_res["ok"])
+        self.assertEqual(test_res["returncode"], 0)
+        self.assertIn("1 passed", test_res["stdout"])
+
+        shutil.rmtree(install.staging_dir, ignore_errors=True)
+
+    def test_proposer_agy_cli_channel_harvests_edited_harness(self):
+        self.assertIn("agy", SUBSTRATES)
+        self.assertIn("antigravity", SUBSTRATES)
+
+        ctx_dir = self.tmp_path / "ctx"
+        harness_dir = ctx_dir / "harness"
+        harness_dir.mkdir(parents=True, exist_ok=True)
+        (harness_dir / "AGENTS.md").write_text("# Old rules\n", encoding="utf-8")
+
+        audit_dir = self.tmp_path / "audit"
+        spec = ChannelSpec(kind="agy_cli", model="", effort="medium", timeout=90)
+        proposer = Proposer(spec=spec, audit_dir=audit_dir)
+        self.assertEqual(proposer.spec.model, "auto")
+
+        recorded_calls = []
+
+        def fake_agy_proposer_run(cmd, *args, **kwargs):
+            cwd = Path(kwargs["cwd"])
+            recorded_calls.append((cmd, cwd))
+            self.assertTrue((cwd / "MISSION.md").is_file())
+            edited = cwd / "context" / "harness" / "AGENTS.md"
+            edited.write_text("# Improved rules\nUse pytest.\n", encoding="utf-8")
+            return SimpleNamespace(
+                returncode=0,
+                stdout="Updated AGENTS.md with pytest instructions.",
+                stderr="",
+            )
+
+        with patch("harness2.core.proposer.subprocess.run", side_effect=fake_agy_proposer_run):
+            reply = proposer.call(
+                "Update AGENTS.md to mention pytest.",
+                ctx_dir,
+                "inv1",
+                system="You are an improver.",
+                harvest="context/harness",
+            )
+
+        self.assertTrue(reply.ok)
+        self.assertEqual(reply.channel, "agy_cli")
+        self.assertIn("Updated AGENTS.md", reply.text)
+        self.assertIsNotNone(reply.workspace)
+        self.assertTrue((reply.workspace / "AGENTS.md").is_file())
+        self.assertIn(
+            "# Improved rules",
+            (reply.workspace / "AGENTS.md").read_text(encoding="utf-8"),
+        )
+        self.assertIsNotNone(reply.audit)
+        self.assertTrue(reply.audit.is_file())
+
+        cmd, _ = recorded_calls[0]
+        self.assertIn("-p", cmd)
+        self.assertIn("--dangerously-skip-permissions", cmd)
+        self.assertIn("--output-format", cmd)
+        self.assertIn("text", cmd)
+        self.assertIn("90s", cmd)
+        self.assertNotIn("--model", cmd)
 
 
 if __name__ == "__main__":

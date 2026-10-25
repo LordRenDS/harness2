@@ -32,6 +32,7 @@ from typing import Any, Mapping
 from urllib.parse import unquote, urlparse
 
 from ..core import runmark as RM
+from ..core import spec as _spec
 from ..core import tree as HT
 from ..core.tree import (
     SurfaceSpec,
@@ -43,6 +44,9 @@ from ..core.tree import (
     check_rules,
 )
 from .base import Install, Launcher, RunRequest, Substrate
+
+if "agy_cli" not in _spec.CHANNELS:
+    _spec.CHANNELS = (*_spec.CHANNELS, "agy_cli")
 
 ANTIGRAVITY_SURFACE = SurfaceSpec(
     name="antigravity",
@@ -343,6 +347,7 @@ def read_trajectory(
             "TOOL_RESULT",
             "TOOL_OUTPUT",
             "OBSERVATION",
+            "TOOL_RESPONSE",
         ):
             obs_val = obj.get("content") or obj.get("output") or obj.get("result")
             if obs_val is not None:
@@ -1073,6 +1078,251 @@ ANTIGRAVITY_ROOT_ENTRIES = (
 )
 
 
+def find_agy_bin() -> str | None:
+    """Locate the Antigravity CLI binary (`agy` or `agy.exe`)."""
+    env_bin = os.environ.get("AGY_BIN", "").strip()
+    if env_bin:
+        return env_bin
+    for name in ("agy", "agy.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
+    win_candidates = [
+        Path.home() / "AppData" / "Local" / "agy" / "bin" / "agy.exe",
+        Path.home() / "AppData" / "Local" / "Programs" / "Antigravity" / "bin" / "agy.exe",
+        Path.home() / "AppData" / "Local" / "Programs" / "agy" / "bin" / "agy.exe",
+    ]
+    for cand in win_candidates:
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
+def parse_agy_stream_output(raw_output: str, prompt: str = "") -> list[dict[str, Any]]:
+    """Convert `agy --output-format stream-json` (or plain text/JSON) into canonical transcript steps."""
+    steps: list[dict[str, Any]] = []
+    plain_lines: list[str] = []
+
+    def _flush_plain() -> None:
+        nonlocal plain_lines
+        if not plain_lines:
+            return
+        text = "\n".join(plain_lines).strip()
+        plain_lines = []
+        if text:
+            steps.append({
+                "type": "PLANNER_RESPONSE",
+                "content": text,
+            })
+
+    cleaned = (raw_output or "").replace("\x00", "")
+    for line in cleaned.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            if plain_lines:
+                plain_lines.append("")
+            continue
+
+        obj: dict[str, Any] | None = None
+        if stripped.startswith("{"):
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, dict):
+                    obj = parsed
+            except json.JSONDecodeError:
+                obj = None
+
+        if obj is None:
+            plain_lines.append(line)
+            continue
+
+        _flush_plain()
+
+        ev_type = str(obj.get("type", ""))
+        role = str(obj.get("role", ""))
+
+        # Already canonical Antigravity step type
+        if ev_type in (
+            "USER_INPUT",
+            "PLANNER_RESPONSE",
+            "TOOL_RESPONSE",
+            "TOOL_RESULT",
+            "TOOL_OUTPUT",
+            "OBSERVATION",
+            "TOOL_CALL",
+            "CALL_TOOL",
+            "GENERIC",
+        ):
+            step: dict[str, Any] = {"type": ev_type}
+            for k in (
+                "step_index",
+                "content",
+                "thinking",
+                "tool_calls",
+                "status",
+                "tool",
+                "name",
+                "args",
+                "arguments",
+                "error",
+                "error_details",
+                "output",
+                "result",
+            ):
+                if k in obj and obj[k] is not None:
+                    step[k] = obj[k]
+            if ev_type == "TOOL_RESPONSE" and "status" not in step:
+                step["status"] = "DONE"
+            steps.append(step)
+            continue
+
+        # User input in stream-json
+        if role == "user" or ev_type == "user":
+            u_text = _text_of(obj.get("content") or obj.get("message") or obj.get("text")).strip()
+            steps.append({"type": "USER_INPUT", "content": u_text})
+            continue
+
+        # Tool result in stream-json
+        if ev_type == "tool_result" or "tool_result" in obj:
+            res_text = _text_of(
+                obj.get("content")
+                or obj.get("output")
+                or obj.get("tool_result")
+                or obj.get("result")
+            ).strip()
+            steps.append({
+                "type": "TOOL_RESPONSE",
+                "status": "ERROR" if obj.get("is_error") else str(obj.get("status") or "DONE"),
+                "content": res_text,
+            })
+            continue
+
+        # Assistant / planner / delta / tool_use / tool_call
+        thinking_parts: list[str] = []
+        content_parts: list[str] = []
+        tc_list: list[dict[str, Any]] = []
+
+        if obj.get("thinking"):
+            th = _text_of(obj["thinking"]).strip()
+            if th:
+                thinking_parts.append(th)
+
+        if isinstance(obj.get("tool_calls"), list):
+            for tc in obj["tool_calls"]:
+                if isinstance(tc, dict):
+                    tc_list.append(tc)
+
+        for tc_key in ("tool_use", "tool_call"):
+            if isinstance(obj.get(tc_key), dict):
+                t_obj = obj[tc_key]
+                t_name = t_obj.get("name") or t_obj.get("tool") or "tool"
+                t_args = (
+                    t_obj.get("input")
+                    if "input" in t_obj
+                    else t_obj.get("args", t_obj.get("arguments", {}))
+                )
+                tc_list.append({"name": t_name, "args": t_args})
+
+        if ev_type in ("tool_use", "tool_call"):
+            t_name = obj.get("name") or obj.get("tool") or "tool"
+            t_args = (
+                obj.get("input")
+                if "input" in obj
+                else obj.get("args", obj.get("arguments", {}))
+            )
+            tc_list.append({"name": t_name, "args": t_args})
+
+        def _extract_payload(payload: Any) -> None:
+            if payload is None:
+                return
+            if isinstance(payload, str):
+                if payload.strip():
+                    content_parts.append(payload.strip())
+                return
+            if isinstance(payload, list):
+                for item in payload:
+                    if isinstance(item, dict):
+                        b_type = str(item.get("type", ""))
+                        if b_type == "thinking":
+                            th_txt = _text_of(item.get("thinking") or item.get("text")).strip()
+                            if th_txt:
+                                thinking_parts.append(th_txt)
+                        elif b_type in ("tool_use", "tool_call"):
+                            t_name = item.get("name") or item.get("tool") or "tool"
+                            t_args = (
+                                item.get("input")
+                                if "input" in item
+                                else item.get("args", item.get("arguments", {}))
+                            )
+                            tc_list.append({"name": t_name, "args": t_args})
+                        else:
+                            txt = _text_of(item).strip()
+                            if txt:
+                                content_parts.append(txt)
+                    else:
+                        txt = _text_of(item).strip()
+                        if txt:
+                            content_parts.append(txt)
+                return
+            if isinstance(payload, dict):
+                if payload.get("thinking"):
+                    th_txt = _text_of(payload["thinking"]).strip()
+                    if th_txt:
+                        thinking_parts.append(th_txt)
+                if isinstance(payload.get("tool_calls"), list):
+                    for tc in payload["tool_calls"]:
+                        if isinstance(tc, dict):
+                            tc_list.append(tc)
+                if "content" in payload:
+                    _extract_payload(payload["content"])
+                elif "text" in payload:
+                    _extract_payload(payload["text"])
+                else:
+                    txt = _text_of(payload).strip()
+                    if txt:
+                        content_parts.append(txt)
+
+        if "message" in obj:
+            _extract_payload(obj["message"])
+        elif "content" in obj:
+            _extract_payload(obj["content"])
+        elif "delta" in obj:
+            _extract_payload(obj["delta"])
+        elif "text" in obj:
+            _extract_payload(obj["text"])
+        elif "result" in obj:
+            _extract_payload(obj["result"])
+
+        p_step: dict[str, Any] = {
+            "type": "PLANNER_RESPONSE",
+            "content": "\n".join(content_parts).strip(),
+        }
+        if thinking_parts:
+            p_step["thinking"] = "\n".join(thinking_parts).strip()
+        if tc_list:
+            p_step["tool_calls"] = tc_list
+        if obj.get("status"):
+            p_step["status"] = obj["status"]
+        if obj.get("error") or obj.get("is_error"):
+            p_step["status"] = "ERROR"
+            p_step["error"] = _text_of(
+                obj.get("error") or obj.get("message") or obj.get("content") or obj
+            ).strip()
+
+        if p_step.get("content") or p_step.get("thinking") or p_step.get("tool_calls") or p_step.get("error"):
+            steps.append(p_step)
+
+    _flush_plain()
+
+    if prompt and not any(s.get("type") == "USER_INPUT" for s in steps):
+        steps.insert(0, {"step_index": 0, "type": "USER_INPUT", "content": prompt})
+
+    for idx, s in enumerate(steps):
+        s["step_index"] = idx
+
+    return steps
+
+
 class AntigravitySubstrate:
     """Google Antigravity as a solver substrate."""
 
@@ -1082,9 +1332,16 @@ class AntigravitySubstrate:
         self,
         launcher: Launcher | None = None,
         runs_root: Path | None = None,
+        *,
+        run_agy: bool = False,
+        workspace_root: Path | None = None,
+        effort: str = "medium",
     ):
         self._launcher = launcher
         self._runs_root = Path(runs_root) if runs_root is not None else None
+        self._run_agy = bool(run_agy)
+        self._workspace_root = Path(workspace_root) if workspace_root is not None else None
+        self._effort = effort or "medium"
 
     def surface(self) -> SurfaceSpec:
         return ANTIGRAVITY_SURFACE
@@ -1170,6 +1427,12 @@ class AntigravitySubstrate:
                 install,
             )
 
+        should_run_agy = (
+            self._run_agy
+            or install.extras.get("run_agy") in ("1", "true", "True")
+            or bool(install.extras.get("task_prompt"))
+        )
+
         base = (
             self._runs_root / task_ref
             if self._runs_root is not None
@@ -1178,9 +1441,126 @@ class AntigravitySubstrate:
         out: list[Path] = []
         for rid in run_ids:
             run_dir = base / rid
+            worktree_ok = False
+            if self._workspace_root is not None and self._workspace_root.is_dir():
+                run_dir.parent.mkdir(parents=True, exist_ok=True)
+                if (self._workspace_root / ".git").exists():
+                    try:
+                        wt_proc = subprocess.run(
+                            ["git", "worktree", "add", "--detach", str(run_dir)],
+                            cwd=str(self._workspace_root),
+                            capture_output=True,
+                            text=True,
+                            timeout=60,
+                        )
+                        if wt_proc.returncode == 0 and run_dir.is_dir():
+                            worktree_ok = True
+                    except Exception:
+                        worktree_ok = False
+                if not worktree_ok:
+                    run_dir.mkdir(parents=True, exist_ok=True)
+                    shutil.copytree(
+                        self._workspace_root,
+                        run_dir,
+                        dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns(".git", ".superpowers", "__pycache__"),
+                    )
+            else:
+                run_dir.mkdir(parents=True, exist_ok=True)
+
             run_dir.mkdir(parents=True, exist_ok=True)
             if install.staging_dir.is_dir():
                 shutil.copytree(install.staging_dir, run_dir, dirs_exist_ok=True)
+
+            if should_run_agy:
+                agy_bin = find_agy_bin() or "agy"
+                task_prompt = install.extras.get("task_prompt") or f"Execute task {task_ref}"
+                effort = install.extras.get("effort") or self._effort or "medium"
+                cmd = [
+                    agy_bin,
+                    "-p",
+                    task_prompt,
+                    "--dangerously-skip-permissions",
+                    "--mode",
+                    "auto",
+                    "--output-format",
+                    "stream-json",
+                    "--effort",
+                    effort,
+                    "--print-timeout",
+                    f"{int(timeout)}s",
+                ]
+                try:
+                    proc = subprocess.run(
+                        cmd,
+                        cwd=str(run_dir),
+                        capture_output=True,
+                        text=True,
+                        timeout=timeout,
+                        errors="replace",
+                    )
+                    raw_out = proc.stdout or ""
+                    steps = parse_agy_stream_output(raw_out, prompt=task_prompt)
+                    if (
+                        proc.returncode != 0
+                        and (proc.stderr or "").strip()
+                        and not any(s.get("status") == "ERROR" for s in steps)
+                    ):
+                        steps.append({
+                            "step_index": len(steps),
+                            "type": "PLANNER_RESPONSE",
+                            "status": "ERROR",
+                            "error": proc.stderr.strip(),
+                        })
+                except subprocess.TimeoutExpired as exc:
+                    partial = (
+                        exc.stdout.decode("utf-8", errors="replace")
+                        if isinstance(exc.stdout, bytes)
+                        else (exc.stdout or "")
+                    )
+                    steps = parse_agy_stream_output(partial, prompt=task_prompt)
+                    steps.append({
+                        "step_index": len(steps),
+                        "type": "PLANNER_RESPONSE",
+                        "status": "ERROR",
+                        "error": f"TimeoutExpired after {timeout}s",
+                    })
+
+                (run_dir / "transcript.jsonl").write_text(
+                    "\n".join(json.dumps(s, ensure_ascii=False) for s in steps)
+                    + ("\n" if steps else ""),
+                    encoding="utf-8",
+                )
+
+                test_cmd = install.extras.get("test_cmd", "").strip()
+                if test_cmd:
+                    try:
+                        t_proc = subprocess.run(
+                            test_cmd,
+                            shell=True,
+                            cwd=str(run_dir),
+                            capture_output=True,
+                            text=True,
+                            timeout=timeout,
+                        )
+                        test_res = {
+                            "returncode": t_proc.returncode,
+                            "stdout": t_proc.stdout or "",
+                            "stderr": t_proc.stderr or "",
+                            "ok": t_proc.returncode == 0,
+                        }
+                    except subprocess.TimeoutExpired:
+                        test_res = {
+                            "returncode": -1,
+                            "stdout": "",
+                            "stderr": f"test_cmd timed out after {timeout}s",
+                            "ok": False,
+                        }
+                    (run_dir / "test_result.json").write_text(
+                        json.dumps(test_res, indent=2, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+
             out.append(run_dir)
         return out
 
@@ -1248,5 +1628,7 @@ __all__ = [
     "check_rules",
     "discover_full_harness",
     "discover_transcripts",
+    "find_agy_bin",
+    "parse_agy_stream_output",
     "read_trajectory",
 ]
