@@ -1,11 +1,11 @@
 {
   "name": "harness-optimizer",
   "displayName": "Harness Optimizer",
-  "version": "0.1.0",
-  "description": "Antigravity plugin and skill bridge for analyzing agent defects, diagnosing harness drift, and tuning instructions.",
+  "version": "0.2.0",
+  "description": "Full 8-component Harness² recursive optimization for Antigravity with INV/DOM decomposition, two-tier Experience Library, and quota-governed agy.exe probing.",
   "suggestedPrompts": [
-    "Run harness inspection and optimize instructions",
-    "Analyze test failure patterns and tune harness rules",
-    "Inspect harness diagnostics and propose rule placement"
+    "Run harness2-tune prepare and optimize workspace harness",
+    "Analyze multi-session defects with INV/DOM decomposition and validate diff",
+    "Run quota-gated agy.exe probe on proposed harness edits"
   ]
 }

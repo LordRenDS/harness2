@@ -37,16 +37,16 @@
 - Consumes: Standard Python `msvcrt` on Windows, `fcntl` on POSIX.
 - Produces: `file_lock(filepath)` context manager that safely locks files across platforms.
 
-- [ ] **Step 1: Write unit test for portable file locking**
+- [x] **Step 1: Write unit test for portable file locking**
 
 Create test case in `tests/test_lock.py` verifying that concurrent lock acquisition respects mutual exclusion without `ModuleNotFoundError: No module named 'fcntl'`.
 
-- [ ] **Step 2: Run test to verify it fails on Windows**
+- [x] **Step 2: Run test to verify it fails on Windows**
 
 Run: `python -m unittest tests/test_lock.py`
 Expected: FAIL with `ModuleNotFoundError: No module named 'fcntl'` or missing helper.
 
-- [ ] **Step 3: Implement cross-platform file locking in `harness2/core/schedule.py`**
+- [x] **Step 3: Implement cross-platform file locking in `harness2/core/schedule.py`**
 
 Replace direct `import fcntl` with a cross-platform lock helper:
 ```python
@@ -59,12 +59,12 @@ else:
     # use fcntl.flock
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `python -m unittest tests/test_lock.py`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add harness2/core/schedule.py tests/test_lock.py
@@ -84,16 +84,16 @@ git commit -m "- fix: add cross-platform file locking support for Windows"
 - Consumes: `harness2.core.tree.SurfaceSpec`
 - Produces: `ANTIGRAVITY_SURFACE: SurfaceSpec`, validator functions for Antigravity rules and `hooks.json`.
 
-- [ ] **Step 1: Write failing test for `ANTIGRAVITY_SURFACE`**
+- [x] **Step 1: Write failing test for `ANTIGRAVITY_SURFACE`**
 
 Test verifying that `ANTIGRAVITY_SURFACE` allows `AGENTS.md`, `.agents/rules/*.md`, `.agents/skills/*/SKILL.md`, `scripts/*.py`, and `hooks.json`, while rejecting disallowed files and verifying the 24,000-byte cap.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `python -m unittest tests/test_antigravity_surface.py`
 Expected: FAIL with `ModuleNotFoundError` or `AttributeError: ANTIGRAVITY_SURFACE not found`.
 
-- [ ] **Step 3: Implement `ANTIGRAVITY_SURFACE` in `harness2/substrate/antigravity.py` and hook validators in `harness2/core/tree.py`**
+- [x] **Step 3: Implement `ANTIGRAVITY_SURFACE` in `harness2/substrate/antigravity.py` and hook validators in `harness2/core/tree.py`**
 
 Define `ANTIGRAVITY_SURFACE = SurfaceSpec(...)`:
 - `name="antigravity"`
@@ -103,12 +103,12 @@ Define `ANTIGRAVITY_SURFACE = SurfaceSpec(...)`:
 - `hooks_file="hooks.json"`
 - `plugin_dir="plugins"`
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `python -m unittest tests/test_antigravity_surface.py`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add harness2/substrate/antigravity.py harness2/core/tree.py tests/test_antigravity_surface.py
@@ -127,28 +127,28 @@ git commit -m "- feat: implement Antigravity SurfaceSpec and hook validation"
 - Consumes: `Path` to `transcript.jsonl` / `transcript_full.jsonl`
 - Produces: `read_trajectory(stream_path: Path, *, obs_trunc: int, max_chars: int, args_trunc: int) -> str` and `discover_transcripts(brain_dir: Path, workspace_path: Path) -> list[Path]`.
 
-- [ ] **Step 1: Write failing test with mock `transcript.jsonl`**
+- [x] **Step 1: Write failing test with mock `transcript.jsonl`**
 
 Write test verifying parsing of user prompts, assistant thoughts, tool calls (`run_command`, `write_file`, `edit_file`), and tool error observations into `[ACTION] ... [OBSERVATION] ... [ERROR]` format, including handling of Windows paths.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `python -m unittest tests/test_antigravity_trajectory.py`
 Expected: FAIL with `read_trajectory` not implemented for Antigravity.
 
-- [ ] **Step 3: Implement `read_trajectory` and `discover_transcripts` in `harness2/substrate/antigravity.py`**
+- [x] **Step 3: Implement `read_trajectory` and `discover_transcripts` in `harness2/substrate/antigravity.py`**
 
 Parse Antigravity JSONL structure:
 - Extract `USER_INPUT`, `PLANNER_RESPONSE`, `tool_calls`.
 - Reconstruct trajectory lines adhering to Harness² grammar.
 - Truncate observations per `obs_trunc` and args per `args_trunc`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `python -m unittest tests/test_antigravity_trajectory.py`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add harness2/substrate/antigravity.py tests/test_antigravity_trajectory.py
@@ -168,25 +168,25 @@ git commit -m "- feat: add Antigravity transcript parser and trajectory extracto
 - Consumes: `harness2.substrate.base.Substrate`, `harness2.substrate.base.Install`
 - Produces: `class AntigravitySubstrate(Substrate)` registered in `harness2.substrate`.
 
-- [ ] **Step 1: Write failing test for `AntigravitySubstrate` protocol adherence**
+- [x] **Step 1: Write failing test for `AntigravitySubstrate` protocol adherence**
 
 Verify that `AntigravitySubstrate` satisfies `isinstance(sub, Substrate)`, correctly materializes an editable tree into workspace files (`AGENTS.md`, `.agents/skills`, `.agents/rules`), and provides working `preflight()`.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `python -m unittest tests/test_antigravity_substrate.py`
 Expected: FAIL with `AntigravitySubstrate` missing required methods.
 
-- [ ] **Step 3: Implement `AntigravitySubstrate` methods**
+- [x] **Step 3: Implement `AntigravitySubstrate` methods**
 
 Implement `surface()`, `materialise()`, `execute()` (worktree isolation runner for Tier 3), `read_trajectory()`, and `preflight()`. Export `AntigravitySubstrate` in `harness2/substrate/__init__.py`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `python -m unittest tests/test_antigravity_substrate.py`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add harness2/substrate/antigravity.py harness2/substrate/__init__.py tests/test_antigravity_substrate.py
@@ -206,16 +206,16 @@ git commit -m "- feat: implement full AntigravitySubstrate protocol"
 - Consumes: `--workspace`, `--session-id`, `--transcript`, `--tier`, `--test-cmd`, `--json`
 - Produces: Exit code 0 on success, JSON stdout payload with diagnostic events, tool error counts, and candidate harness levers.
 
-- [ ] **Step 1: Write failing test for `harness2-inspect` CLI**
+- [x] **Step 1: Write failing test for `harness2-inspect` CLI**
 
 Test verifying that `harness2-inspect --workspace <path> --json` parses mock session data, executes test commands if provided, and emits valid structured JSON diagnostics.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `python -m unittest tests/test_cli_inspect.py`
 Expected: FAIL with `ModuleNotFoundError: harness2.cli.inspect`.
 
-- [ ] **Step 3: Implement `harness2/cli/inspect.py` and register entrypoint in `pyproject.toml`**
+- [x] **Step 3: Implement `harness2/cli/inspect.py` and register entrypoint in `pyproject.toml`**
 
 Add argument parser:
 - Discover or load transcript from `--transcript` or `discover_transcripts()`.
@@ -223,12 +223,12 @@ Add argument parser:
 - If `--test-cmd` provided (Tier 2), execute via `subprocess.run` and capture stdout/stderr/exitcode.
 - Output JSON schema containing: `{"ok": bool, "session_id": str, "defects": [...], "suggested_levers": [...]}`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `python -m unittest tests/test_cli_inspect.py`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add harness2/cli/inspect.py pyproject.toml tests/test_cli_inspect.py
@@ -249,16 +249,16 @@ git commit -m "- feat: add harness2-inspect CLI tool with JSON output"
 - Consumes: `harness2-inspect --json` CLI output.
 - Produces: Antigravity Plugin directory compliant with Antigravity Customization System.
 
-- [ ] **Step 1: Write failing test for plugin structure validation**
+- [x] **Step 1: Write failing test for plugin structure validation**
 
 Test verifying that `plugin.json` has valid JSON schema, `SKILL.md` contains proper frontmatter (`name: harness-tune`, `description`), and `tune-triggers.md` has valid YAML frontmatter (`trigger: model_decision`).
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `python -m unittest tests/test_plugin_structure.py`
 Expected: FAIL with missing plugin files.
 
-- [ ] **Step 3: Create plugin files**
+- [x] **Step 3: Create plugin files**
 
 Create:
 1. `plugins/harness-optimizer/plugin.json`:
@@ -274,12 +274,12 @@ Create:
 3. `plugins/harness-optimizer/rules/tune-triggers.md`:
    Rule guiding proactive recommendations when user repeats corrections in testing.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `python -m unittest tests/test_plugin_structure.py`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add plugins/ tests/test_plugin_structure.py

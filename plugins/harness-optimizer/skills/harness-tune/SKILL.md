@@ -1,155 +1,137 @@
 ---
 name: harness-tune
-description: Inspect agent trajectories, analyze multi-session defect patterns, correlate 8-component harness inventory, formulate targeted skill and rule remediation diffs, and tune project or global harness configurations.
+description: Inspect agent trajectories, stage two-tier Experience Libraries, perform orthogonal INV/DOM Harness² decomposition across all 8 Antigravity components (c1..c8), validate surface schemas, run quota-gated agy.exe probes, and record transferable lessons.
 ---
 
-# Harness Tune Skill
+# Harness Tune Skill (Harness² v0.2.0)
 
-This skill guides the agent through inspecting execution transcripts across single or multiple sessions, analyzing defect patterns, evaluating the 8-component harness inventory (`c1`..`c8`), remediating missed levers and skill deficiencies, and presenting structured Markdown diffs with explicit placement options.
+This skill guides the agent through the complete 5-phase **Harness²** optimization workflow for Google Antigravity: building the Evidence Tree (`context/`), staging the two-tier Experience Library (`INDEX.md` & `EXPERIENCE.md`), authoring orthogonal **INV** (Invariant) and **DOM** (Domain) improvements across all 8 Antigravity components (`c1`..`c8`), validating surface constraints via `HT.validate`, running optional quota-gated `agy.exe` probes, and applying edits to Project (`[P]`) or Global (`[G]`) scope.
 
 ## When to Use
 
 Activate this skill when:
 - Recurring test failures, linter errors, or tool invocation mistakes are observed.
 - Multi-session history reveals recurring defect trends (`is_cross_session_trend`).
-- An agent neglected an available skill or tool suitable for the task (`missed_lever`).
-- An active skill failed to prevent mistakes or lacked clear instructions (`skill_deficiency`).
-- The user provides explicit feedback or corrections regarding agent behavior.
-- You need to optimize and tune instructions, rules, or system prompts across project or global scopes.
+- An agent neglected an available skill, subagent, script, or MCP tool suitable for the task (`missed_lever`).
+- An active skill failed to prevent mistakes or lacked clear procedural guardrails (`skill_deficiency` / `skill_clarification`).
+- The user provides explicit feedback or corrections regarding agent behavior or asks to tune/optimize the harness.
 
 ---
 
-## Operational Workflow
+## Mode Resolution: General vs. Specific User Requests
 
-### Step 1: Execute Inspection Engine with History
+Before executing background processes, classify the user's request into **Mode A** or **Mode B**:
 
-Run the harness inspection tool to gather structured telemetry, scan recent transcripts, and catalog the harness inventory:
+### Mode A: General Instruction (Default Zero-Extra-Quota Flow)
+- **Examples**: *"Оптимизируй харнесс"*, *"/harness-tune"*, *"Analyze why the agent kept failing and tune instructions"*.
+- **Routing**:
+  1. Execute **Step 1 (`prepare`)**, **Step 2 (`INV` & `DOM` authoring on `context/harness/`)**, and **Step 3 (`validate`)** in-chat (zero extra `agy.exe` subprocesses).
+  2. Present the validated, component-categorized Markdown diff (`[c1_prompt]`..`[c8_plugins_hooks]`).
+  3. Ask the user whether to:
+     - **(a) Apply immediately** to `[P]` Project (`.agents/`) or `[G]` Global (`~/.gemini/config/`) via `harness2-tune apply`, OR
+     - **(b) Run an isolated `agy.exe` background probe first** (`harness2-tune probe --approve-quota`), stating the exact quota budget (`1 session`, `--effort medium`, `--timeout 300`).
+
+### Mode B: Specific Instruction (Direct Execution Flow)
+- **Examples**: *"Прогони с фоновым тестом"*, *"Run harness-tune with a background probe"*, *"Run full parallel recursion k=1"*, *"Только быстрый фикс в проект без пробы"*.
+- **Routing**:
+  - Execute the user's explicitly requested depth (`harness2-tune probe --approve-quota`, `harness2-tune run --approve-quota`, or direct `harness2-tune apply --scope project`) without redundant confirmation prompts.
+
+---
+
+## 5-Phase Operational Workflow
+
+### Step 1: Prepare Evidence Tree & Experience Library (`harness2-tune prepare`)
+
+Build the workspace Evidence Tree, run multi-session trajectory inspection, stage matching Experience Library entries, and generate the `INV` and `DOM` missions:
 
 ```bash
-harness2-inspect --json --history 5
+harness2-tune prepare --workspace . --history 5 --json
 ```
 
-Or when running directly within the Python development environment:
+*(Or in development: `python -m harness2.cli.tune prepare --workspace . --history 5 --json`. For lightweight read-only diagnostics without staging a context directory, you may also run `harness2-inspect --json --history 5`.)*
 
-```bash
-python -m harness2.cli.inspect --json --history 5
-```
+#### Artifacts Produced in `<out_dir>` (default `.superpowers/harness2-tune/active`):
+- **`context/task.md`**: Extracted task specification and user corrections.
+- **`context/rollouts/base1.md` (`..baseN.md`)**: Normalized session trajectories (`[USER]`, `[THINK]`, `[ACTION]`, `[OBSERVATION]`, `[ERROR]`).
+- **`context/deliverables/base1/`**: Workspace git status/diff summary and diagnostic outputs.
+- **`context/harness/`**: Editable snapshot of the current 8-component Antigravity surface.
+- **`context/library/INDEX.md`**: Staged Experience Library catalog merging Project (`.agents/library/<domain>/`) and Global (`~/.gemini/config/harness-library/<domain>/`) prior cases (`helped`, `hurt`, `no observed effect`, `confounded`).
+- **`MISSION_INV.md` & `MISSION_DOM.md`**: Orthogonal Harness² authoring missions generated from `harness2/core/prompts.py`.
 
 #### Evaluating the 8-Component Inventory (`c1`..`c8`)
-
-Inspect the returned JSON `inventory` object across all 8 Antigravity harness components:
-- **`c1_prompt`**: System and workspace prompt instructions (`AGENTS.md`, `GEMINI.md`, global `~/.gemini/config/AGENTS.md`). Check for size limits (<= 24 KB), clarity, and consistency.
-- **`c2_guardrails`**: Modular rules in `.agents/rules/*.md` and plugin rules (`trigger: model_decision`). Check for focused, single-responsibility operational bounds.
-- **`c3_memory`**: Long-term persistent memory configurations (`LongTermMEMORY.md`).
-- **`c4_tools`**: MCP server definitions and tool schemas (`.gemini/antigravity/mcp/`). Check parameter constraints and error modes.
-- **`c5_subagents`**: Subagent persona specifications in `.agents/agents/*.md`.
-- **`c6_skills`**: Reusable task workflows across workspace (`.agents/skills/`), plugins (`plugins/*/skills/`), global (`~/.gemini/config/skills/`), and builtin (`.gemini/antigravity/builtin/skills/`).
-- **`c7_scripts`**: Deterministic Python and shell helper utilities in `scripts/` or skill `scripts/`.
-- **`c8_plugins_hooks`**: Lifecycle event hooks in `hooks.json` (e.g. `PreToolUse`, `PostToolUse`) and installed plugin packages.
-
-Also inspect:
-- **`defects`**: Aggregated defect occurrences (`tool_error`, `user_correction`, `loop_repetition`, `test_failure`), each with `recurrence_count`, `sessions`, and `is_cross_session_trend`.
-- **`suggested_levers`**: Correlated remediation candidates categorized by component and defect type.
+Inspect `inspection.inventory`, `inspection.defects`, and `inspection.suggested_levers`:
+- **`c1_prompt`**: Always-on workspace/global instructions (`AGENTS.md`, `GEMINI.md`, `.agents/AGENTS.md`, `.agents/GEMINI.md`). Cap: `<= 24,000` bytes per file.
+- **`c2_guardrails`**: Modular rules in `.agents/rules/<name>.md` (`trigger: model_decision`). Cap: `<= 24,000` bytes.
+- **`c3_memory`**: Persistent memory files (`LongTermMEMORY.md`, `.agents/LongTermMEMORY.md`).
+- **`c4_tools`**: MCP server configurations (`mcp_config.json`, `.agents/mcp_config.json`) supporting Stdio (`command`, `args`, `env`) and Streamable HTTP (`url` / `serverUrl`).
+- **`c5_subagents`**: Specialized subagents in `.agents/agents/<name>.md` (requires `description:` in YAML frontmatter).
+- **`c6_skills`**: Progressive-disclosure workflows in `.agents/skills/<name>/SKILL.md` with supporting `scripts/`, `references/`, `resources/`, `examples/`, and `.agents/skills.json`.
+- **`c7_scripts`**: Deterministic Python utilities in `scripts/<name>.py` and `.agents/skills/<name>/scripts/<name>.py`.
+- **`c8_plugins_hooks`**: Lifecycle hooks in `.agents/hooks.json` or `hooks.json` (`PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation`, `SessionStart`, `Stop`) and plugin bundles in `plugins/<name>/` (where plugin hooks reside at `plugins/<name>/hooks.json`).
 
 ---
 
-### Step 2: Root Cause & Remediation Strategy
+### Step 2: Orthogonal `INV` & `DOM` Authoring (`context/harness/`)
 
-Analyze the diagnostic findings and map each failure mode to targeted remedies:
+Read `MISSION_INV.md`, `MISSION_DOM.md`, and `context/library/INDEX.md`. Edit files inside `<out_dir>/context/harness/` (either directly or by delegating `MISSION_INV.md` and `MISSION_DOM.md` to parallel subagents and merging via `MISSION_AGGREGATE.md`):
 
-#### 1. Skill Deficiency (`skill_deficiency` / `skill_clarification`)
-- **Condition**: An active skill was loaded during a defect or failed to provide sufficient guidance, leading to mistakes.
-- **Remediation**:
-  - Update the affected `SKILL.md` to add missing procedural steps, validation checklists, or explicit operational guardrails.
-  - **Scope Resolution**:
-    - If the skill is in the current workspace (`.agents/skills/<name>/SKILL.md`), propose an in-place edit.
-    - If the skill is builtin, global, or from an external plugin, formulate a **local project override** by creating `.agents/skills/<name>/SKILL.md` in the workspace rather than mutating global configurations.
+1. **Invariant Axis (`MISSION_INV.md` — Procedure, Tooling, Subagents, Scripts & Hooks)**:
+   - Offload fragile manual calculations or checks into deterministic Python scripts (`scripts/<name>.py`).
+   - Isolate high-input search/audit work into subagents (`.agents/agents/<name>.md`).
+   - Enforce mechanical invariants via `.agents/hooks.json` (`PreToolUse` to block/rewrite bad tool calls, `PostToolUse` to run linters/checks after edits, `PreInvocation` / `PostInvocation` for turn framing, `Stop` to prevent premature completion when verification is incomplete).
+   - Configure or refine `.agents/mcp_config.json` for external tool servers.
 
-#### 2. Missed Lever (`missed_lever`)
-- **Condition**: A suitable skill or tool existed in the harness inventory (`c6_skills` or `c4_tools`) that could have solved or prevented the problem, but the agent neglected it and performed ad-hoc or unguided actions.
-- **Remediation**:
-  - Add an explicit trigger line in `AGENTS.md` or `.agents/rules/<topic>.md`:
-    ```markdown
-    - When dealing with <topic>, read <skill-path> and follow it.
-    ```
-    *(Example: `- When dealing with test failures, read .agents/skills/systematic-debugging/SKILL.md and follow it.`)*
-  - Alternatively, update the skill's YAML frontmatter `description:` to include missing trigger keywords and task contexts.
+2. **Domain Axis (`MISSION_DOM.md` — Practitioner Knowledge, Skills & Guardrails)**:
+   - **Skill Deficiency (`skill_deficiency` / `skill_clarification`)**: Update `.agents/skills/<name>/SKILL.md` (or create a workspace override in `.agents/skills/<name>/SKILL.md` if the skill is global/builtin) with missing domain steps, `references/`, `resources/`, or `examples/`.
+   - **Missed Lever (`missed_lever`)**: Add an explicit trigger line in `AGENTS.md` or `.agents/rules/<topic>.md`:
+     ```markdown
+     - When <condition>, read .agents/skills/<name>/SKILL.md and follow it.
+     ```
+   - **Cross-Session Trends (`is_cross_session_trend`)**: Codify durable domain guardrails in `.agents/rules/<name>.md` (`c2_guardrails`) with `trigger: model_decision`.
 
-#### 3. Cross-Session Trends (`is_cross_session_trend`)
-- **Condition**: A defect pattern occurs across multiple distinct sessions (`recurrence_count >= 2`, `is_cross_session_trend: true`).
-- **Remediation**:
-  - Prioritize cross-session defects over isolated one-off errors.
-  - Implement durable system-level solutions:
-    - Add a modular guardrail rule in `.agents/rules/<topic>.md` (`c2_guardrails`).
-    - Add pre-execution parameter verification via `hooks.json` (`c8_plugins_hooks`).
-    - Embed unambiguous constraints into `AGENTS.md` (`c1_prompt`).
-
-#### 4. Tool Execution Errors & Test Regressions
-- For repeated tool invocation failures: add parameter formatting instructions in `AGENTS.md` (`c1_prompt`) or a `PreToolUse` hook in `hooks.json` (`c8_plugins_hooks`).
-- For test regressions: add mandatory verification steps (`python -m unittest ...`) before task completion in `.agents/rules/testing.md` (`c2_guardrails`).
+3. **Enforce the Harness² Cost Hierarchy**:
+   - Prefer **Skill** (`.agents/skills/`) $\rightarrow$ **Script** (`scripts/`) $\rightarrow$ **Subagent** (`.agents/agents/`) $\rightarrow$ **Hook / MCP** (`.agents/hooks.json`, `.agents/mcp_config.json`) $\rightarrow$ **Modular Rule** (`.agents/rules/`) $\rightarrow$ **Always-On `AGENTS.md`** last.
 
 ---
 
-### Step 3: Formulate Categorized Markdown Diff
+### Step 3: Validate Proposed Harness (`harness2-tune validate`)
 
-Draft concise, unambiguous instructions that eliminate recurrence. Categorize every proposed change by its harness component (`c1`..`c8`):
+Validate all edits in `<out_dir>/context/harness/` against `ANTIGRAVITY_SURFACE` before proposing or applying them:
 
-````markdown
-### Proposed Remediation Diff: [c6_skills] (Missed Lever Trigger)
-
-```diff
---- a/AGENTS.md
-+++ b/AGENTS.md
-@@ -40,3 +40,5 @@
- ## Subsystem Guidelines
- - Keep all rule files below the 24 KB limit.
-+- When debugging test failures or unexpected behavior, read .agents/skills/systematic-debugging/SKILL.md and follow it.
+```bash
+harness2-tune validate --context-dir <out_dir> --autotrigger --json
 ```
 
-### Proposed Remediation Diff: [c2_guardrails] (Testing Guardrail)
+- Verifies 0 surface violations: `<= 24,000` bytes per rule/prompt file, valid YAML frontmatter on skills and `.agents/agents/*.md`, skill trigger presence (auto-injecting missing triggers with `--autotrigger`), Python syntax compilation for `scripts/*.py`, valid `hooks.json` and `mcp_config.json` schemas, and native plugin layout.
+- Present the resulting diff to the user as a component-categorized Markdown diff (`[c1_prompt]`, `[c2_guardrails]`, `[c6_skills]`, `[c7_scripts]`, `[c8_plugins_hooks]`).
 
-```diff
---- a/.agents/rules/testing.md
-+++ b/.agents/rules/testing.md
-@@ -12,3 +12,6 @@
- # Verification Protocol
- - Before claiming task completion, always execute the relevant unit tests.
-+- If tests fail consecutively, halt code edits and conduct root cause analysis.
+---
+
+### Step 4: Quota-Gated Probe or Recursion (`probe` / `run`) & Scope Selection
+
+- **Optional Single Rollout Probe (`1 session`)**:
+  When requested by the user (Mode B) or approved after the Mode A prompt, run an isolated worktree probe via `agy.exe`:
+  ```bash
+  harness2-tune probe --context-dir <out_dir> --approve-quota --effort medium --timeout 300 --json
+  ```
+- **Optional Full Autonomous Recursion (`7*k sessions`)**:
+  When the user explicitly requests a full autonomous multi-candidate recursion sweep (`4*k` solver + `3*k` improver sessions):
+  ```bash
+  harness2-tune run --workspace . --mode parallel --k 1 --approve-quota --effort medium --timeout 300 --json
+  ```
+- **Placement Resolution (`[P]` vs `[G]`)**:
+  - **`[P]` Project Scope**: Writes to workspace (`.agents/rules/`, `.agents/skills/`, `.agents/agents/`, `.agents/hooks.json`, `AGENTS.md`) and Project Experience Library (`.agents/library/<domain>/`).
+  - **`[G]` Global Scope**: Writes to `~/.gemini/config/` (`rules/`, `skills/`, `agents/`, `AGENTS.md`) and Global Experience Library (`~/.gemini/config/harness-library/<domain>/`).
+
+---
+
+### Step 5: Apply & Record to Experience Library (`harness2-tune apply`)
+
+Once validated and approved for target scope (`project` or `global`), apply the harness changes and record the structured experience entry:
+
+```bash
+harness2-tune apply --context-dir <out_dir> --scope project --domain <domain> --cue "<situation pattern>" --lesson "<transferable operation>" --evidence "<trajectory contrast>" --verdict helped --json
 ```
-````
 
-**Diff Quality Principles**:
-- **Component Tagging**: Always prefix proposals with component tags (`[c1_prompt]`, `[c2_guardrails]`, `[c6_skills]`, `[c8_plugins_hooks]`).
-- **Conciseness**: Keep rules compact and actionable to respect the 24 KB per-file limit and token budgets.
-- **Documentation Integrity**: Retain all existing unrelated instructions and formatting.
-
----
-
-### Step 4: Placement Resolution (`[P]` vs `[G]`) & User Confirmation
-
-Always present placement choices clearly and require explicit user approval before making any modifications:
-
-- **`[P]` Project Scope (Recommended for repository conventions)**:
-  - Path: `.agents/rules/<topic>.md`, `AGENTS.md`, or `.agents/skills/<name>/SKILL.md`.
-  - Stored in repository version control, shared across team contributors.
-  - Best for: Project-specific build commands, test workflows, architectural boundaries.
-
-- **`[G]` Global Scope (Machine-local user conventions)**:
-  - Path: `~/.gemini/config/rules/<topic>.md`, `~/.gemini/config/AGENTS.md`, or `~/.gemini/config/skills/<name>/SKILL.md`.
-  - Machine-wide, applies across all repositories on this workstation.
-  - Best for: Personal editor preferences, OS-specific path handling, global tooling shortcuts.
-
-- **Skill Override vs In-Place**:
-  - In-Place: Edit existing workspace skill directly.
-  - Local Override: Copy a global or plugin skill into `.agents/skills/<name>/SKILL.md` to customize for this repository without altering external definitions.
-
-**CRITICAL SAFEGUARD**: Never apply diffs or write files without explicit user consent. Present the diff, explain the placement options (`[P]` / `[G]`), and wait for confirmation.
-
----
-
-### Step 5: Apply & Verify
-
-1. Upon user confirmation, apply the diff to the selected path.
-2. Verify that modified markdown files remain strictly below the 24,000-byte limit (`len(content.encode("utf-8")) < 24000`).
-3. Ensure modular rules in `.agents/rules/*.md` include valid YAML frontmatter with `trigger: model_decision`.
-4. Re-run `harness2-inspect --json` to verify that defect recommendations are resolved and the surface remains healthy.
+- Materializes added/modified/removed files into the target scope (`[P]` or `[G]`).
+- Writes `harnesses/<case_id>/EXPERIENCE.md` (`<edits>` table + `<experience>` block) and rebuilds `INDEX.md` in the corresponding Experience Library so future `harness2-tune prepare` runs automatically inherit the lesson.

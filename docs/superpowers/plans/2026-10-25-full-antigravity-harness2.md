@@ -50,7 +50,7 @@
     - `c7`: `scripts/<name>.py`, `.agents/skills/<name>/scripts/<name>.py`
     - `c8`: `hooks.json`, `.agents/hooks.json`, `plugins/<name>/**`, `.agents/plugins/<name>/**`, `.agents/plugins.json` with `hook_events` including `PreInvocation` and `PostInvocation`.
 
-- [ ] **Step 1: Write failing tests in `tests/test_antigravity_surface.py` for full ecosystem paths and validators**
+- [x] **Step 1: Write failing tests in `tests/test_antigravity_surface.py` for full ecosystem paths and validators**
 
 Add test methods in `tests/test_antigravity_surface.py`:
 - `test_allows_all_antigravity_ecosystem_paths`: verifies `HT.is_allowed(ANTIGRAVITY_SURFACE, p)` is `True` for `.agents/agents/python-pro.md`, `.agents/hooks.json`, `.agents/mcp_config.json`, `mcp_config.json`, `.agents/skills/my-skill/references/guide.md`, `.agents/skills/my-skill/resources/template.json`, `.agents/skills/my-skill/examples/demo.py`, `.agents/skills.json`, `.agents/plugins.json`, `.agents/plugins/my-plug/plugin.json`, `GEMINI.md`, `.agents/AGENTS.md`, `LongTermMEMORY.md`.
@@ -59,21 +59,21 @@ Add test methods in `tests/test_antigravity_surface.py`:
 - `test_validates_mcp_config_stdio_and_http_and_rejects_invalid`: verifies valid Stdio and Streamable HTTP `mcp_config.json` pass, while missing `command`/`url` or legacy `/sse` URL fails `HT.validate`.
 - `test_validates_antigravity_subagents_in_dot_agents`: verifies `.agents/agents/reviewer.md` with `description:` passes `HT.validate` and is counted in `sub_agents`, and fails if `description:` is missing.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `python -m unittest tests/test_antigravity_surface.py -v`
 Expected: FAIL on the new ecosystem path and validator tests.
 
-- [ ] **Step 3: Implement expanded `ANTIGRAVITY_SURFACE` and ecosystem validators in `harness2/core/tree.py` and `harness2/substrate/antigravity.py`**
+- [x] **Step 3: Implement expanded `ANTIGRAVITY_SURFACE` and ecosystem validators in `harness2/core/tree.py` and `harness2/substrate/antigravity.py`**
 
 Update `ANTIGRAVITY_SURFACE` in `harness2/substrate/antigravity.py` and update `_res()`, `is_allowed()`, `subagent_names()`, `_check_subagents()`, `check_antigravity_hooks()`, `check_mcp_config()`, `check_antigravity_plugins()`, and `validate()` in `harness2/core/tree.py`. Also update `ANTIGRAVITY_ROOT_ENTRIES` in `harness2/substrate/antigravity.py` to include `("AGENTS.md", "GEMINI.md", "LongTermMEMORY.md", ".agents", "scripts", "hooks.json", "mcp_config.json", "plugins")`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `python -m unittest tests/test_antigravity_surface.py -v`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add harness2/core/tree.py harness2/substrate/antigravity.py tests/test_antigravity_surface.py
@@ -94,7 +94,7 @@ git commit -m "- feat: expand ANTIGRAVITY_SURFACE and validators to full Antigra
   - `_SURFACE_ANTIGRAVITY: str` and `_TTS_SURFACE_HEAD_ANTIGRAVITY: str` in `harness2/core/prompts.py`
   - `"antigravity"` entry in `_SURFACE_TEXTS` so `propose()`, `aggregate()`, `compose_round()`, `select()`, and `experience()` work with `ANTIGRAVITY_SURFACE` or `"antigravity"`.
 
-- [ ] **Step 1: Write failing test in `tests/test_antigravity_prompts.py`**
+- [x] **Step 1: Write failing test in `tests/test_antigravity_prompts.py`**
 
 Create `tests/test_antigravity_prompts.py` testing:
 - `propose(bp, "INV", ANTIGRAVITY_SURFACE, k=2, index=1)` and `propose(bp, "DOM", ANTIGRAVITY_SURFACE, k=2, index=1)` (both default and `prompt_pack="tts"`).
@@ -102,21 +102,21 @@ Create `tests/test_antigravity_prompts.py` testing:
 - `select(bp, n=2)` and `experience(bp)`.
 - Assertions that rendered prompts contain `.agents/skills/<name>/SKILL.md`, `.agents/rules/<name>.md`, `.agents/agents/<name>.md`, `.agents/hooks.json`, `.agents/mcp_config.json`, `scripts/<name>.py`, `PreToolUse`, `PostToolUse`, `Stop`, and cost-order guidance.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `python -m unittest tests/test_antigravity_prompts.py -v`
 Expected: FAIL with `ValueError: no prompt surface for 'antigravity'`.
 
-- [ ] **Step 3: Implement `_SURFACE_ANTIGRAVITY` and `_TTS_SURFACE_HEAD_ANTIGRAVITY` in `harness2/core/prompts.py`**
+- [x] **Step 3: Implement `_SURFACE_ANTIGRAVITY` and `_TTS_SURFACE_HEAD_ANTIGRAVITY` in `harness2/core/prompts.py`**
 
 Add `_SURFACE_ANTIGRAVITY` and `_TTS_SURFACE_HEAD_ANTIGRAVITY` detailing all 8 Antigravity levers (`AGENTS.md`, `.agents/rules/<name>.md`, `LongTermMEMORY.md`, `.agents/mcp_config.json`, `.agents/agents/<name>.md`, `.agents/skills/<name>/SKILL.md`, `scripts/<name>.py`, `.agents/hooks.json` & `plugins/<name>/`), progressive disclosure rules, hook contracts (`PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation`, `Stop`), and register `"antigravity"` in `_build_surface_texts()`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `python -m unittest tests/test_antigravity_prompts.py -v`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add harness2/core/prompts.py tests/test_antigravity_prompts.py
@@ -142,27 +142,27 @@ git commit -m "- feat: add Antigravity surface prompts for INV/DOM propose, comp
   - `kind == "agy_cli"` support in `Proposer` (`harness2/core/proposer.py`) that invokes `agy -p` inside the staged context workspace without requiring Vertex AI env vars.
   - `SUBSTRATES = ("oc", "cx", "agy", "antigravity")` in `harness2/cli/_common.py`.
 
-- [ ] **Step 1: Write failing tests in `tests/test_antigravity_substrate.py` for headless `agy` execution and `Proposer(kind="agy_cli")`**
+- [x] **Step 1: Write failing tests in `tests/test_antigravity_substrate.py` for headless `agy` execution and `Proposer(kind="agy_cli")`**
 
 Add tests in `tests/test_antigravity_substrate.py` using `unittest.mock.patch("subprocess.run")`:
 - `test_execute_runs_headless_agy_and_writes_transcript`: verifies `AntigravitySubstrate(run_agy=True).execute(...)` invokes `agy` with `-p`, `--dangerously-skip-permissions`, `--output-format`, `stream-json`, writes `transcript.jsonl` readable by `read_trajectory()`, and executes optional `test_cmd`.
 - `test_proposer_agy_cli_channel_harvests_edited_harness`: verifies `Proposer(ChannelSpec(kind="agy_cli", model="auto", effort="medium", timeout=60))` runs `agy -p` in the staged context dir, harvests `context/harness/`, and returns a valid `Reply`.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `python -m unittest tests/test_antigravity_substrate.py -v`
 Expected: FAIL on the new `agy` execution and `Proposer` tests.
 
-- [ ] **Step 3: Implement `agy` runner in `harness2/substrate/antigravity.py`, `agy_cli` in `harness2/core/proposer.py`, and update `harness2/cli/_common.py`**
+- [x] **Step 3: Implement `agy` runner in `harness2/substrate/antigravity.py`, `agy_cli` in `harness2/core/proposer.py`, and update `harness2/cli/_common.py`**
 
 Implement `find_agy_bin()`, `parse_agy_stream_output()`, worktree/temp isolation and `agy` subprocess execution in `AntigravitySubstrate.execute()`, and `_run_agy_cli()` in `harness2/core/proposer.py`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `python -m unittest tests/test_antigravity_substrate.py -v`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add harness2/substrate/antigravity.py harness2/core/proposer.py harness2/cli/_common.py tests/test_antigravity_substrate.py
@@ -186,27 +186,27 @@ git commit -m "- feat: wire headless agy CLI runner into AntigravitySubstrate an
   - `stage_merged_library(surface: SurfaceSpec, domain: str, project_lib_root: Path, global_lib_root: Path, staging_root: Path) -> Path | None`
   - `record_workspace_experience(surface: SurfaceSpec, library_root: Path, domain: str, case_id: str, base_tree: Tree, adopted_tree: Tree, *, cue: str, lesson: str, evidence: str, verdict: str = "helped", confidence: str = "high", why: str = "") -> Path | None`
 
-- [ ] **Step 1: Write failing tests in `tests/test_workspace_adapter.py`**
+- [x] **Step 1: Write failing tests in `tests/test_workspace_adapter.py`**
 
 Create `tests/test_workspace_adapter.py` testing:
 - `test_workspace_adapter_builds_full_context_tree`: verifies `WorkspaceTaskAdapter` builds `context/task.md`, `context/rollouts/base1.md`, `context/deliverables/base1/`, and `context/harness/` from a mock Antigravity workspace and session transcript.
 - `test_two_tier_library_records_and_merges_experiences`: verifies `record_workspace_experience` writes `INDEX.md`, `harnesses/<case_id>/EXPERIENCE.md`, and `harnesses/<case_id>/harness/`, and `stage_merged_library` combines project and global library entries into `context/library/`.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `python -m unittest tests/test_workspace_adapter.py -v`
 Expected: FAIL with `ModuleNotFoundError: No module named 'harness2.core.workspace_adapter'`.
 
-- [ ] **Step 3: Implement `harness2/core/workspace_adapter.py`**
+- [x] **Step 3: Implement `harness2/core/workspace_adapter.py`**
 
 Implement `WorkspaceTaskAdapter`, `stage_merged_library`, and `record_workspace_experience` using `harness2.core.spec`, `harness2.core.context`, `harness2.core.library`, and `harness2.core.prompts`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `python -m unittest tests/test_workspace_adapter.py -v`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add harness2/core/workspace_adapter.py tests/test_workspace_adapter.py
@@ -234,7 +234,7 @@ git commit -m "- feat: add WorkspaceTaskAdapter and two-tier Experience Library 
     - `apply`: validates and copies modified/added files from `context/harness/` into `--scope project` (workspace) or `--scope global` (`~/.gemini/config/`), deletes removed surface files if requested, and calls `record_workspace_experience()` to update the Experience Library.
     - `run`: checks `--approve-quota` (calculating `4*k` solver + `3*k` improver sessions), then runs `recursion.run_parallel` / `recursion.run_sequential` + `selection` on the workspace task.
 
-- [ ] **Step 1: Write failing tests in `tests/test_cli_tune.py`**
+- [x] **Step 1: Write failing tests in `tests/test_cli_tune.py`**
 
 Create `tests/test_cli_tune.py` testing:
 - `test_prepare_creates_context_and_mission_files`: verifies `prepare --workspace ... --out-dir ... --json` creates `context/task.md`, `context/harness/`, `MISSION_INV.md`, `MISSION_DOM.md`, `MISSION_AGGREGATE.md`, `MISSION_EXPERIENCE.md`.
@@ -243,21 +243,21 @@ Create `tests/test_cli_tune.py` testing:
 - `test_probe_with_approve_quota_executes_isolated_rollout`: verifies `probe --approve-quota` runs the mocked `agy` rollout and returns trajectory comparison.
 - `test_apply_writes_components_and_records_experience_library`: verifies `apply --context-dir ... --scope project --cue ... --lesson ... --evidence ...` writes updated components to the workspace and creates `EXPERIENCE.md` + `INDEX.md` in `.agents/library/<domain>/`.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `python -m unittest tests/test_cli_tune.py -v`
 Expected: FAIL with `ModuleNotFoundError: No module named 'harness2.cli.tune'`.
 
-- [ ] **Step 3: Implement `harness2/cli/tune.py` and register `harness2-tune` in `pyproject.toml`**
+- [x] **Step 3: Implement `harness2/cli/tune.py` and register `harness2-tune` in `pyproject.toml`**
 
 Implement `prepare`, `validate`, `probe`, `apply`, and `run` subcommands in `harness2/cli/tune.py` and add `harness2-tune = "harness2.cli.tune:main"` to `[project.scripts]` in `pyproject.toml`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `python -m unittest tests/test_cli_tune.py -v`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add harness2/cli/tune.py pyproject.toml tests/test_cli_tune.py
@@ -282,28 +282,28 @@ git commit -m "- feat: add unified harness2-tune CLI with quota gate and library
   - Updated `plugins/harness-optimizer/` bundle with `plugin.json` (`v0.2.0`), `rules/AGENTS.md`, `rules/tune-triggers.md`, and `skills/harness-tune/SKILL.md` covering all 8 Antigravity levers (`c1`..`c8`), `INV`+`DOM` decomposition, `HT.validate` gate, dual-mode quota control (general request = ask before `probe`; specific request = run requested tier directly), and `Library` experience recording.
   - Synchronized copy in `~/.gemini/config/plugins/harness-optimizer/`.
 
-- [ ] **Step 1: Write failing tests in `tests/test_plugin_structure.py` for v0.2.0 plugin and `harness2-tune` workflow**
+- [x] **Step 1: Write failing tests in `tests/test_plugin_structure.py` for v0.2.0 plugin and `harness2-tune` workflow**
 
 Update `tests/test_plugin_structure.py` to verify:
 - `rules/AGENTS.md` exists alongside `rules/tune-triggers.md`.
 - `skills/harness-tune/SKILL.md` documents `harness2-tune prepare`, `harness2-tune validate`, `harness2-tune probe --approve-quota`, `harness2-tune apply`, `MISSION_INV.md`, `MISSION_DOM.md`, `EXPERIENCE.md`, and all 6 Antigravity ecosystem surfaces (Rules, Skills, Agents, Hooks, Plugins, MCP).
 - The plugin directory passes `HT.validate(ANTIGRAVITY_SURFACE, ...)`.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `python -m unittest tests/test_plugin_structure.py -v`
 Expected: FAIL on missing `rules/AGENTS.md` and `harness2-tune` subcommand documentation.
 
-- [ ] **Step 3: Update `plugins/harness-optimizer/` files, sync to `~/.gemini/config/plugins/harness-optimizer/`, and mark checkboxes in `2026-10-24-antigravity-substrate.md`**
+- [x] **Step 3: Update `plugins/harness-optimizer/` files, sync to `~/.gemini/config/plugins/harness-optimizer/`, and mark checkboxes in `2026-10-24-antigravity-substrate.md`**
 
 Update `plugin.json`, `rules/AGENTS.md`, `rules/tune-triggers.md`, `skills/harness-tune/SKILL.md`, sync to `~/.gemini/config/plugins/harness-optimizer/`, and reinstall editable package (`pip install -e . --no-build-isolation` or entrypoint refresh) if needed.
 
-- [ ] **Step 4: Run full test suite to verify everything passes**
+- [x] **Step 4: Run full test suite to verify everything passes**
 
 Run: `python -m unittest discover tests -v`
 Expected: PASS (all existing and new unit tests pass).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add plugins/ docs/superpowers/plans/2026-10-24-antigravity-substrate.md tests/test_plugin_structure.py

@@ -5,35 +5,30 @@ description: Proactively recommend harness-tune when recurring tool errors, test
 
 # Harness Optimization Triggers
 
-Apply this rule to identify diagnostic signals during interactive sessions and proactively recommend tuning harness rules, skills, and configuration instructions.
+Apply this rule to identify diagnostic signals during interactive sessions and proactively recommend tuning the 8-component Antigravity harness (`c1`..`c8`).
 
 ## Trigger Conditions
 
-Consider triggering a recommendation for `harness-tune` when any of the following symptoms arise:
+Consider recommending `harness-tune` when any of the following symptoms arise:
 
 1. **Cross-Session Recurring Defects (`is_cross_session_trend`)**:
-   - The same defect pattern, tool error, or test failure recurs across multiple interactive sessions or task runs.
-   - Historical inspection reveals persistent issues that single-turn ad-hoc adjustments failed to resolve.
+   - The same defect pattern, tool error, or test failure recurs across multiple interactive sessions or task runs (`recurrence_count >= 2`).
+   - Historical inspection reveals persistent issues that ad-hoc adjustments failed to resolve.
 
-2. **Missed Levers (Neglected Available Skills or Tools)**:
-   - An available skill or tool in the harness inventory (`c6_skills` or `c4_tools`, such as `systematic-debugging`, `test-driven-development`, or specialized analyzers) directly matches the task domain, but the agent attempted ad-hoc, unguided execution without invoking it.
-   - An agent struggles with a workflow for which a documented procedure or deterministic helper already exists in `inventory`.
+2. **Missed Levers (`missed_lever` — Neglected Available Skills, Subagents, or Tools)**:
+   - An available skill, subagent, script, or MCP tool in the harness inventory (`c4_tools`, `c5_subagents`, `c6_skills`, `c7_scripts`) directly matches the task domain, but the agent attempted unguided execution without invoking it.
 
 3. **Sequential Test Regressions**:
-   - Unit or integration tests fail consecutively after repeated code edits.
-   - The agent claims task completion without running required verification tests, or repeatedly fails to follow project verification protocols.
+   - Unit or integration tests fail consecutively after repeated code edits, or the agent skips required verification protocols.
 
 4. **User Interventions & Repeated Corrections**:
-   - The user repeatedly intervenes to correct misunderstandings of repository structure, architectural boundaries, coding conventions, or testing procedures.
-   - The user reminds the agent of previously established constraints or workflows.
+   - The user repeatedly intervenes to correct misunderstandings of repository structure, architectural boundaries, coding conventions, or testing workflows.
 
 5. **Repeated Tool Execution Failures & Retries**:
-   - Consecutive command or tool call errors (e.g. command not found, syntax errors, permission issues, invalid path separators).
-   - Ineffective attempts to rerun failing commands without adjusting strategy or parameters.
+   - Consecutive command or tool call errors (syntax errors, invalid path separators, malformed parameters) without strategy adjustment.
 
 6. **Repetitive Loops & Context Drift**:
-   - Re-inspecting the same files or executing redundant exploratory commands across multiple turns without progress.
-   - Cyclic reasoning loops where the same rejected hypothesis is retried.
+   - Re-inspecting the same files or retrying rejected hypotheses across multiple turns without progress.
 
 ---
 
@@ -42,14 +37,10 @@ Consider triggering a recommendation for `harness-tune` when any of the followin
 When one or more trigger conditions are met:
 
 1. **Pause and Acknowledge**:
-   - State the observed friction pattern concisely to the user.
-   - Avoid silently repeating the same flawed action or retry loop.
+   - State the observed friction pattern concisely to the user and halt repetitive retries.
 
-2. **Propose Harness Optimization**:
-   - Recommend invoking the `harness-tune` skill or executing `harness2-inspect --json --history 5` to diagnose telemetry, detect multi-session defect trends, and correlate the 8-component inventory (`c1`..`c8`).
-   - Example prompt to user:
-     > "We have encountered recurring test/tool friction (or a missed lever) in this workflow. Would you like me to run `harness-tune` (`harness2-inspect --json --history 5`) to analyze execution history, catalog available skills/rules, and propose a targeted remediation diff?"
+2. **Propose Harness² Optimization**:
+   - Recommend invoking the `harness-tune` skill (`harness2-tune prepare --workspace . --history 5 --json` or `harness2-inspect --json --history 5`) to build the Evidence Tree (`context/`), inspect the 8-component inventory (`c1`..`c8`) and Experience Library (`INDEX.md`), and run orthogonal `INV`/`DOM` decomposition.
 
-3. **Formulate Solution Diff**:
-   - Use the `harness-tune` runbook to formulate structured, component-categorized diffs (`[c1_prompt]`, `[c2_guardrails]`, `[c6_skills]`, `[c8_plugins_hooks]`), addressing missed levers or skill deficiencies.
-   - Resolve placement with the user (`[P]` Project Scope vs `[G]` Global Scope) and obtain explicit confirmation before applying.
+3. **Validate & Resolve Scope**:
+   - Validate candidate edits via `harness2-tune validate`, respect the quota gate (`--approve-quota`) before any optional `agy.exe` background probe, and resolve placement (`[P]` Project Scope vs `[G]` Global Scope) before running `harness2-tune apply`.

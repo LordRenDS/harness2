@@ -19,6 +19,10 @@ import unittest
 from pathlib import Path
 
 
+from harness2.core import tree as HT
+from harness2.substrate.antigravity import ANTIGRAVITY_SURFACE
+
+
 def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
     """Extract and parse YAML frontmatter from markdown text."""
     stripped = text.strip()
@@ -56,21 +60,23 @@ class TestPluginStructure(unittest.TestCase):
         self.plugin_dir = self.repo_root / "plugins" / "harness-optimizer"
         self.plugin_json = self.plugin_dir / "plugin.json"
         self.skill_file = self.plugin_dir / "skills" / "harness-tune" / "SKILL.md"
+        self.agents_rule_file = self.plugin_dir / "rules" / "AGENTS.md"
         self.rule_file = self.plugin_dir / "rules" / "tune-triggers.md"
 
     def test_plugin_json_structure(self):
-        """Test that plugin.json exists, is valid JSON, and adheres to manifest specs."""
+        """Test that plugin.json exists, is valid JSON, and adheres to v0.2.0 manifest specs."""
         self.assertTrue(self.plugin_json.is_file(), f"plugin.json missing at {self.plugin_json}")
-        
+
         with open(self.plugin_json, "r", encoding="utf-8") as f:
             data = json.load(f)
 
         self.assertEqual(data.get("name"), "harness-optimizer")
-        self.assertIn("version", data)
-        self.assertTrue(isinstance(data.get("version"), str) and len(data["version"]) > 0)
+        self.assertEqual(data.get("version"), "0.2.0")
         self.assertIn("description", data)
-        self.assertTrue(len(data["description"]) > 10)
-        
+        self.assertTrue(len(data["description"]) > 20)
+        self.assertIn("INV", data["description"])
+        self.assertIn("DOM", data["description"])
+
         if "suggestedPrompts" in data:
             self.assertIsInstance(data["suggestedPrompts"], list)
             self.assertLessEqual(len(data["suggestedPrompts"]), 3)
@@ -78,10 +84,31 @@ class TestPluginStructure(unittest.TestCase):
                 self.assertIsInstance(prompt, str)
                 self.assertTrue(len(prompt.strip()) > 0)
 
+    def test_plugin_agents_rule_structure(self):
+        """Test that rules/AGENTS.md exists alongside rules/tune-triggers.md and respects caps."""
+        self.assertTrue(
+            self.agents_rule_file.is_file(),
+            f"rules/AGENTS.md missing at {self.agents_rule_file}",
+        )
+        raw_content = self.agents_rule_file.read_text(encoding="utf-8")
+        self.assertLess(
+            len(raw_content.encode("utf-8")),
+            24000,
+            "rules/AGENTS.md exceeds 24KB limit",
+        )
+        self.assertFalse(
+            raw_content.lstrip().startswith("---"),
+            "rules/AGENTS.md inside a plugin should be plain markdown without frontmatter",
+        )
+        self.assertIn("harness-tune", raw_content)
+        self.assertIn("--approve-quota", raw_content)
+        self.assertIn("[P]", raw_content)
+        self.assertIn("[G]", raw_content)
+
     def test_harness_tune_skill_structure(self):
-        """Test that harness-tune/SKILL.md has valid frontmatter and operational instructions."""
+        """Test that harness-tune/SKILL.md has valid frontmatter and 5-phase Harness2 workflow."""
         self.assertTrue(self.skill_file.is_file(), f"SKILL.md missing at {self.skill_file}")
-        
+
         raw_content = self.skill_file.read_text(encoding="utf-8")
         self.assertLess(len(raw_content.encode("utf-8")), 24000, "SKILL.md exceeds 24KB limit")
 
@@ -90,16 +117,53 @@ class TestPluginStructure(unittest.TestCase):
         self.assertIn("description", frontmatter)
         self.assertTrue(len(frontmatter["description"]) > 10)
 
-        # Operational steps assertions
+        # Core CLI commands & 5-phase workflow assertions
+        self.assertIn("harness2-tune prepare", body)
+        self.assertIn("harness2-tune validate", body)
+        self.assertIn("harness2-tune probe", body)
+        self.assertIn("harness2-tune apply", body)
+        self.assertIn("harness2-tune run", body)
+        self.assertIn("--approve-quota", body)
         self.assertIn("harness2-inspect --json", body, "Skill must reference 'harness2-inspect --json'")
         self.assertIn("--history", body, "Skill must reference '--history' flag")
+
+        # Mode A (General) vs Mode B (Specific) routing
+        self.assertIn("Mode A", body)
+        self.assertIn("Mode B", body)
+
+        # Harness2 core artifacts
+        self.assertIn("MISSION_INV.md", body)
+        self.assertIn("MISSION_DOM.md", body)
+        self.assertIn("EXPERIENCE.md", body)
+        self.assertIn("INDEX.md", body)
+
+        # All 6 Antigravity ecosystem surfaces + scripts
+        for surface_token in (
+            ".agents/rules/",
+            ".agents/skills/",
+            ".agents/agents/",
+            ".agents/hooks.json",
+            ".agents/mcp_config.json",
+            "plugins/",
+            "scripts/",
+        ):
+            self.assertIn(
+                surface_token,
+                body,
+                f"Skill must document Antigravity surface path '{surface_token}'",
+            )
+
+        # Hook events
+        for ev in ("PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"):
+            self.assertIn(ev, body, f"Skill must document hook event '{ev}'")
+
         self.assertTrue(
             "diff" in body.lower() or "patch" in body.lower(),
-            "Skill must instruct proposing code/instruction diffs"
+            "Skill must instruct proposing code/instruction diffs",
         )
         self.assertTrue(
             "[P]" in body and "[G]" in body,
-            "Skill must instruct handling placement with [P] (Project) and [G] (Global)"
+            "Skill must instruct handling placement with [P] (Project) and [G] (Global)",
         )
 
         # 8-component inventory coverage (c1..c8)
@@ -133,16 +197,17 @@ class TestPluginStructure(unittest.TestCase):
         self.assertEqual(
             frontmatter.get("trigger"),
             "model_decision",
-            "tune-triggers.md must specify 'trigger: model_decision'"
+            "tune-triggers.md must specify 'trigger: model_decision'",
         )
 
         # Assert body outlines trigger criteria and suggests harness-tune
         lower_body = body.lower()
         self.assertTrue(
             "test" in lower_body or "error" in lower_body or "failure" in lower_body or "defect" in lower_body,
-            "Rule must describe triggers based on errors, test failures, or defects"
+            "Rule must describe triggers based on errors, test failures, or defects",
         )
         self.assertIn("harness-tune", body, "Rule must recommend invoking 'harness-tune'")
+        self.assertIn("harness2-tune prepare", body, "Rule must reference 'harness2-tune prepare'")
         self.assertIn("--history", body, "Rule must recommend running with '--history'")
 
         # Assert coverage of multi-session trends and missed levers
@@ -162,6 +227,25 @@ class TestPluginStructure(unittest.TestCase):
             "correction" in lower_body,
             "Rule must describe user correction triggers",
         )
+
+    def test_plugin_directory_validates_on_antigravity_surface(self):
+        """Test that the plugin bundle passes HT.validate(ANTIGRAVITY_SURFACE, ...)."""
+        plugin_files = [
+            p for p in sorted(self.plugin_dir.rglob("*")) if p.is_file() and "__pycache__" not in p.parts
+        ]
+        self.assertGreaterEqual(len(plugin_files), 4)
+
+        tree: dict[str, str] = {}
+        for p in plugin_files:
+            rel = p.relative_to(self.repo_root).as_posix()
+            self.assertTrue(
+                HT.is_allowed(ANTIGRAVITY_SURFACE, rel),
+                f"Plugin file '{rel}' is not allowed on ANTIGRAVITY_SURFACE",
+            )
+            tree[rel] = p.read_text(encoding="utf-8")
+
+        census = HT.validate(ANTIGRAVITY_SURFACE, tree)
+        self.assertEqual(census["plugins"], len(plugin_files))
 
 
 if __name__ == "__main__":
