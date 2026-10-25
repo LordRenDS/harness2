@@ -36,14 +36,24 @@ from ..core import tree as HT
 from ..core.tree import (
     SurfaceSpec,
     check_antigravity_hooks,
+    check_antigravity_plugins,
     check_hooks,
+    check_json_manifest,
+    check_mcp_config,
     check_rules,
 )
 from .base import Install, Launcher, RunRequest, Substrate
 
 ANTIGRAVITY_SURFACE = SurfaceSpec(
     name="antigravity",
-    always_on=("AGENTS.md",),
+    always_on=(
+        "AGENTS.md",
+        "GEMINI.md",
+        ".agents/AGENTS.md",
+        ".agents/GEMINI.md",
+        "LongTermMEMORY.md",
+        ".agents/LongTermMEMORY.md",
+    ),
     always_on_max=24_000,
     always_on_cap_reason="AGENTS.md and rules must remain concise to avoid context bloat",
     skill_dir=".agents/skills",
@@ -59,6 +69,8 @@ ANTIGRAVITY_SURFACE = SurfaceSpec(
             "PreToolUse",
             "PostToolUse",
             "PermissionRequest",
+            "PreInvocation",
+            "PostInvocation",
             "SessionStart",
             "SubagentStart",
             "SubagentStop",
@@ -1049,7 +1061,16 @@ _AGY_INSTALL_MODES = (
     "workspace",
 )
 
-ANTIGRAVITY_ROOT_ENTRIES = ("AGENTS.md", ".agents", "scripts", "hooks.json", "plugins")
+ANTIGRAVITY_ROOT_ENTRIES = (
+    "AGENTS.md",
+    "GEMINI.md",
+    "LongTermMEMORY.md",
+    ".agents",
+    "scripts",
+    "hooks.json",
+    "mcp_config.json",
+    "plugins",
+)
 
 
 class AntigravitySubstrate:
@@ -1215,11 +1236,15 @@ class AntigravitySubstrate:
 
 
 __all__ = [
+    "ANTIGRAVITY_ROOT_ENTRIES",
     "ANTIGRAVITY_SURFACE",
     "AntigravitySubstrate",
     "SurfaceSpec",
     "check_hooks",
     "check_antigravity_hooks",
+    "check_antigravity_plugins",
+    "check_json_manifest",
+    "check_mcp_config",
     "check_rules",
     "discover_full_harness",
     "discover_transcripts",

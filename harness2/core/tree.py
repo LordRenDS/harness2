@@ -69,14 +69,28 @@ def _res(
     sd = re.escape(skill_dir)
     out = {
         "skill": re.compile(rf"{sd}/({_NAME})/SKILL\.md"),
-        "skill_script": re.compile(rf"{sd}/{_NAME}/scripts/[A-Za-z0-9_.\-]+"),
+        "skill_script": re.compile(rf"{sd}/{_NAME}/scripts/[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*"),
         "subagent": re.compile(rf"sub_agents/({_NAME})/AGENT\.md"),
         "script": re.compile(r"scripts/[a-z0-9_][a-z0-9_]*\.py"),
         "script_ref": re.compile(rf"(?:python3?\s+)((?:{sd}/[\w\-]+/)?scripts/[\w.\-]+\.py)"),
     }
+    if surface_name == "antigravity":
+        out["subagent"] = re.compile(
+            rf"(?:sub_agents/({_NAME})/AGENT\.md|(?:\.agents/(?:plugins/{_NAME}/)?|plugins/{_NAME}/)agents/({_NAME})\.md)"
+        )
+        out["skill_asset"] = re.compile(
+            rf"{sd}/{_NAME}/(?:references|resources|examples)/[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*"
+        )
+        out["mcp_config"] = re.compile(
+            rf"(?:\.agents/)?(?:plugins/{_NAME}/)?mcp_config\.json"
+        )
+        out["manifest"] = re.compile(r"\.agents/(?:skills|plugins)\.json")
+        out["hooks"] = re.compile(rf"(?:\.agents/)?(?:plugins/{_NAME}/)?hooks\.json")
     if plugin_dir is not None:
         if surface_name == "antigravity":
-            out["plugin"] = re.compile(rf"{re.escape(plugin_dir)}/(?:{_NAME}\.ts|{_NAME}/.+)")
+            out["plugin"] = re.compile(
+                rf"(?:\.agents/)?{re.escape(plugin_dir)}/(?:{_NAME}\.ts|{_NAME}/.+)"
+            )
         else:
             out["plugin"] = re.compile(rf"{re.escape(plugin_dir)}/({_NAME})\.ts")
     if rules_dir is not None:
@@ -112,16 +126,21 @@ def is_allowed(surface: SurfaceSpec, rel: str) -> bool:
     if surface.hooks_file is not None and rel == surface.hooks_file:
         return True
     r = _rx(surface)
-    if (
-        r["skill"].fullmatch(rel)
-        or r["skill_script"].fullmatch(rel)
-        or r["subagent"].fullmatch(rel)
-        or r["script"].fullmatch(rel)
+    for key in (
+        "skill",
+        "skill_script",
+        "skill_asset",
+        "subagent",
+        "script",
+        "rule",
+        "mcp_config",
+        "manifest",
+        "hooks",
+        "plugin",
     ):
-        return True
-    if "rule" in r and r["rule"].fullmatch(rel):
-        return True
-    return "plugin" in r and bool(r["plugin"].fullmatch(rel))
+        if key in r and r[key].fullmatch(rel):
+            return True
+    return False
 
 
 def skill_names(surface: SurfaceSpec, tree: Tree) -> list[str]:
@@ -131,7 +150,13 @@ def skill_names(surface: SurfaceSpec, tree: Tree) -> list[str]:
 
 def subagent_names(surface: SurfaceSpec, tree: Tree) -> list[str]:
     rx = _rx(surface)["subagent"]
-    return sorted({m.group(1) for rel in tree if (m := rx.fullmatch(rel))})
+    return sorted(
+        {
+            next(g for g in m.groups() if g is not None)
+            for rel in tree
+            if (m := rx.fullmatch(rel))
+        }
+    )
 
 
 def rule_names(surface: SurfaceSpec, tree: Tree) -> list[str]:
@@ -188,7 +213,12 @@ def write_tree(surface: SurfaceSpec, tree: Tree, dest: Path | str, *, stubs: boo
         rel = p.relative_to(dest).as_posix()
         if is_allowed(surface, rel) or rel in stub_set:
             p.unlink()
-    for a in surface.always_on:
+    auto_always_on = (
+        (surface.always_on[0],)
+        if (surface.name == "antigravity" and surface.always_on)
+        else surface.always_on
+    )
+    for a in auto_always_on:
         p = dest / a
         p.parent.mkdir(parents=True, exist_ok=True)
         if a not in tree and not p.exists():
@@ -207,6 +237,8 @@ def write_tree(surface: SurfaceSpec, tree: Tree, dest: Path | str, *, stubs: boo
 
 
 def always_on_text(surface: SurfaceSpec, tree: Tree) -> str:
+    if surface.name == "antigravity":
+        return "\n\n".join(tree[a] for a in surface.always_on if a in tree)
     return "\n\n".join(tree.get(a, "") for a in surface.always_on)
 
 
@@ -412,6 +444,108 @@ def _check_skills(surface: SurfaceSpec, tree: Tree, body: str, errs: list[str]) 
     return skills
 
 
+def check_mcp_config(rel: str, src: str, errs: list[str]) -> None:
+    """Validate Antigravity mcp_config.json schema (Stdio and Streamable HTTP transports)."""
+    try:
+        doc = json.loads(src)
+    except json.JSONDecodeError as exc:
+        errs.append(f"{rel} is not valid JSON: {exc}")
+        return
+    if not isinstance(doc, dict) or not isinstance(doc.get("mcpServers"), dict):
+        errs.append(f'{rel} must be a JSON object with a top-level "mcpServers" dict')
+        return
+    for server_name, spec in doc["mcpServers"].items():
+        if not isinstance(spec, dict):
+            errs.append(f"{rel}: mcpServers.{server_name} must be an object")
+            continue
+        has_command = "command" in spec
+        has_url = "url" in spec or "serverUrl" in spec
+        if not has_command and not has_url:
+            errs.append(
+                f'{rel}: mcpServers.{server_name} must specify either "command" '
+                f'or "url"/"serverUrl"'
+            )
+            continue
+        if has_command:
+            cmd = spec.get("command")
+            if not isinstance(cmd, str) or not cmd.strip():
+                errs.append(f"{rel}: mcpServers.{server_name}.command must be a non-empty string")
+            if "args" in spec and not isinstance(spec["args"], list):
+                errs.append(f"{rel}: mcpServers.{server_name}.args must be a list")
+            if "env" in spec and not isinstance(spec["env"], dict):
+                errs.append(f"{rel}: mcpServers.{server_name}.env must be a dict")
+        if has_url:
+            for url_key in ("url", "serverUrl"):
+                if url_key not in spec:
+                    continue
+                url_val = spec.get(url_key)
+                if not isinstance(url_val, str) or not url_val.strip().startswith(
+                    ("http://", "https://")
+                ):
+                    errs.append(
+                        f"{rel}: mcpServers.{server_name}.{url_key} must be a non-empty "
+                        f"string starting with http:// or https://"
+                    )
+                else:
+                    clean_path = url_val.strip().split("?", 1)[0].split("#", 1)[0].rstrip("/")
+                    if clean_path.endswith("/sse"):
+                        errs.append(
+                            f"{rel}: mcpServers.{server_name}.{url_key} ends with /sse; "
+                            f"legacy HTTP+SSE transport is unsupported in Antigravity "
+                            f"(use Streamable HTTP /mcp or a Stdio bridge)"
+                        )
+
+
+def check_json_manifest(rel: str, src: str, errs: list[str]) -> None:
+    """Validate .agents/skills.json or .agents/plugins.json manifest structure."""
+    try:
+        doc = json.loads(src)
+    except json.JSONDecodeError as exc:
+        errs.append(f"{rel} is not valid JSON: {exc}")
+        return
+    if not isinstance(doc, dict):
+        errs.append(f"{rel} must be a JSON object")
+        return
+    for key in ("entries", "inherits"):
+        if key not in doc:
+            continue
+        val = doc[key]
+        if not isinstance(val, list):
+            errs.append(f"{rel}: {key!r} must be a list")
+            continue
+        for i, item in enumerate(val):
+            if (
+                not isinstance(item, dict)
+                or not isinstance(item.get("path"), str)
+                or not item["path"].strip()
+            ):
+                errs.append(
+                    f"{rel}: {key}[{i}] must be an object with a non-empty string 'path'"
+                )
+
+
+def check_antigravity_plugins(tree: Tree, errs: list[str]) -> None:
+    """Validate native Antigravity plugin structure and manifests."""
+    nested_hooks_rx = re.compile(r"^((?:\.agents/)?plugins/[^/]+)/hooks/hooks\.json$")
+    plugin_json_rx = re.compile(r"^(?:\.agents/)?plugins/[^/]+/plugin\.json$")
+    for rel, src in sorted(tree.items()):
+        m_hooks = nested_hooks_rx.fullmatch(rel)
+        if m_hooks:
+            plugin_dir = m_hooks.group(1)
+            errs.append(
+                f"{rel}: native Antigravity plugins must place hooks.json at "
+                f"{plugin_dir}/hooks.json rather than {plugin_dir}/hooks/hooks.json"
+            )
+        if plugin_json_rx.fullmatch(rel):
+            try:
+                doc = json.loads(src)
+            except json.JSONDecodeError as exc:
+                errs.append(f"{rel} is not valid JSON: {exc}")
+                continue
+            if not isinstance(doc, dict):
+                errs.append(f"{rel} must be a JSON object")
+
+
 def _check_subagents(
     surface: SurfaceSpec, tree: Tree, allow_subagents: bool, errs: list[str]
 ) -> list[str]:
@@ -419,12 +553,15 @@ def _check_subagents(
     subs = subagent_names(surface, tree)
     if subs and not allow_subagents:
         errs.append(f"sub_agents are not available on this deployment: {subs}")
-    for name in subs:
-        fm = tree[f"sub_agents/{name}/AGENT.md"][:600]
+    rx = _rx(surface)["subagent"]
+    for rel in sorted(tree):
+        if not rx.fullmatch(rel):
+            continue
+        fm = tree[rel][:600]
         if surface.subagent_requires_mode and not re.search(r"^mode:\s*subagent\s*$", fm, re.M):
-            errs.append(f"sub_agents/{name}/AGENT.md needs frontmatter `mode: subagent`")
+            errs.append(f"{rel} needs frontmatter `mode: subagent`")
         if not re.search(r"^description:\s*\S", fm, re.M):
-            errs.append(f"sub_agents/{name}/AGENT.md needs a `description:`")
+            errs.append(f"{rel} needs a `description:`")
     return subs
 
 
@@ -466,6 +603,13 @@ def validate(
             f"always-on content is {len(body)} chars, over the {cap} cap; "
             f"{surface.always_on_cap_reason}"
         )
+    if surface.name == "antigravity":
+        for a in surface.always_on:
+            if a in tree and len(tree[a].encode("utf-8")) > cap:
+                errs.append(
+                    f"{a} is {len(tree[a].encode('utf-8'))} bytes, over the {cap} cap; "
+                    f"{surface.always_on_cap_reason}"
+                )
     if surface.reject_empty_always_on and not body.strip():
         errs.append(
             f"{surface.always_on[0]} is empty — it is the only always-on file on "
@@ -484,7 +628,16 @@ def validate(
         ):
             _py_compiles(rel, src, errs)
 
-    if surface.hooks_file is not None and surface.hooks_file in tree:
+    if surface.name == "antigravity":
+        for rel in sorted(tree):
+            if r["hooks"].fullmatch(rel):
+                check_hooks(surface, tree[rel], errs)
+            if r["mcp_config"].fullmatch(rel):
+                check_mcp_config(rel, tree[rel], errs)
+            if r["manifest"].fullmatch(rel):
+                check_json_manifest(rel, tree[rel], errs)
+        check_antigravity_plugins(tree, errs)
+    elif surface.hooks_file is not None and surface.hooks_file in tree:
         check_hooks(surface, tree[surface.hooks_file], errs)
 
     _check_script_refs(surface, tree, r, reserved_scripts, errs)
@@ -503,7 +656,10 @@ def validate(
     if surface.plugin_dir is not None:
         out["plugins"] = sum(1 for rel in tree if r["plugin"].fullmatch(rel))
     if surface.hooks_file is not None:
-        out["hooks"] = 1 if surface.hooks_file in tree else 0
+        if surface.name == "antigravity":
+            out["hooks"] = 1 if any(r["hooks"].fullmatch(rel) for rel in tree) else 0
+        else:
+            out["hooks"] = 1 if surface.hooks_file in tree else 0
     return out
 
 
