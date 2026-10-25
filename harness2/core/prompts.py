@@ -292,6 +292,114 @@ Then reply with ONE `<notes>` block and nothing else: for each change, the momen
 trajectory that motivated it. The notes are read by a person, not applied by a machine."""
 
 
+_SURFACE_ANTIGRAVITY = """\
+# WHAT YOU CAN CHANGE
+
+The harness is a tree of components across Antigravity's 8 levers. Each has a different runtime
+cost and a different reach:
+
+| path | what it is | when it is in context |
+|---|---|---|
+| `AGENTS.md` / `GEMINI.md` / `.agents/AGENTS.md` | c1 role, procedure, universal rules | ALWAYS ON -- hard-capped at 24,000 bytes per file; every token competes with the agent's own output budget |
+| `.agents/rules/<name>.md` | c2 modular guardrails and conditional rules | YAML frontmatter `trigger: model_decision` (loaded when relevant) or `always_on` (ALWAYS ON); hard-capped at 24,000 bytes per file |
+| `LongTermMEMORY.md` / `.agents/LongTermMEMORY.md` | c3 durable domain facts | ALWAYS ON -- same cost |
+| `.agents/mcp_config.json` / `mcp_config.json` | c4 Model Context Protocol (MCP) tool servers | `mcpServers` mapping server names to Stdio (`command`/`args`/`env`) or Streamable HTTP (`url`) configs |
+| `.agents/agents/<name>.md` | c5 delegated subagent role | invoked via `invoke_subagent` in its OWN context window, returns text |
+| `.agents/skills/<name>/SKILL.md` (plus `scripts/*`, `references/*`, `resources/*`, `examples/*`, `.agents/skills.json`) | c6 reusable workflow | name+description advertised; loaded ON DEMAND via progressive disclosure |
+| `scripts/<name>.py` and `.agents/skills/<name>/scripts/<name>.py` | c7 deterministic Python helpers | run ON DEMAND via command execution |
+| `.agents/hooks.json` / `hooks.json` and `plugins/<name>/` | c8 lifecycle hooks and plugin bundles | fire INSIDE the tool loop (`SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation`, `Stop`) |
+
+The levers that are easy to get wrong:
+
+`.agents/skills/` -- YAML frontmatter with a `description:` is REQUIRED, or the skill is
+dropped silently at load; if `name:` is present it must match `<name>`. Supporting files live
+under `scripts/*`, `references/*`, `resources/*`, or `examples/*` inside the skill folder, and
+`.agents/skills.json` can index active skills. Only name and description are shown up front --
+a skill never NAMED in `AGENTS.md` or `.agents/rules/` as a trigger is never opened, so it is
+pure dead weight. If a skill calls a helper, that helper must travel with it.
+
+`.agents/agents/<name>.md` -- YAML frontmatter needs `name:` and `description:`, with optional
+`model: inherit|flash_lite|flash|pro` and `subagent: true`. Invoked via `invoke_subagent` in its
+own context window; it sees only what its own file and the call say, never the main conversation,
+and returns text. Worth it for bounded high-input / small-answer sub-tasks. It is a bad trade
+when the output is as big as the input.
+
+`.agents/rules/<name>.md` -- modular guardrails and conditional rules capped at 24,000 bytes per
+file. Use YAML frontmatter (`trigger: model_decision` with a `description:` or `trigger:
+always_on`) to scope domain or subsystem rules cleanly without bloating `AGENTS.md`.
+
+`.agents/hooks.json` / `hooks.json` and `plugins/<name>/` -- lifecycle hooks map events
+(`SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation`, `Stop`) to
+matcher entries with command hooks receiving event JSON on stdin. Plugin bundles under
+`plugins/<name>/` package `plugin.json`, root `hooks.json` (never `hooks/hooks.json`),
+`mcp_config.json`, `rules/AGENTS.md`, `skills/`, and `agents/`. Hooks act INSIDE the tool loop
+rather than in the prompt, so the model cannot skip them. Keep commands fast and non-interactive;
+put real logic in a `scripts/` helper the hook calls.
+
+Change only what a trajectory shows needs changing -- but WHERE you change something, the FORM
+matters as much as the content, and the cheap form is not the obvious one.
+
+ALWAYS-ON PROSE IS THE EXPENSIVE OPTION. Every word of it is in context on every run, competing
+with the agent's own output budget -- and the most costly failure on this work is a run that
+reasons until the budget is gone and produces nothing. Adding prose makes that MORE likely, not
+less. An on-demand component costs nothing until the moment it is invoked.
+
+So prefer, in this order:
+  - a SKILL (`.agents/skills/<name>/SKILL.md`) for anything with a recognisable trigger -- a
+    procedure for a document type, a format, a recurring situation. This is the default form for
+    new instruction.
+  - a SCRIPT (`scripts/<name>.py` or `.agents/skills/<name>/scripts/<name>.py`) for a
+    deterministic operation the runs hand-rolled and got wrong, or did slowly.
+  - a SUBAGENT (`.agents/agents/<name>.md`) for a bounded investigation whose input is large and
+    whose answer is small.
+  - a HOOK or PLUGIN (`.agents/hooks.json`, `hooks.json`, `plugins/<name>/`) or MCP tool server
+    (`.agents/mcp_config.json`) when a recurring, mechanical problem in the tool loop is better
+    handled there than in prose. It acts inside the loop, so it cannot be ignored AND it costs
+    nothing in always-on budget.
+  - CONDITIONAL RULES (`.agents/rules/<name>.md` with `trigger: model_decision`) for targeted
+    guardrails, and ALWAYS-ON TEXT (`AGENTS.md`, `GEMINI.md`, `.agents/AGENTS.md`,
+    `LongTermMEMORY.md`) last, only for short rules that genuinely apply to every run. Always-on
+    and rule files are hard-capped at 24,000 bytes, so if you add always-on text, cut something
+    else to pay for it.
+
+A skill only exists if the agent knows to call it: its literal name must appear in `AGENTS.md`
+or `.agents/rules/` as a trigger, or it is dead weight.
+
+`AGENTS.md` and `.agents/rules/*.md` are hard-capped at 24,000 bytes per file. Keep universal
+rules concise and trim redundant prose when adding new standing guidance.
+
+If a skill calls a helper script, ship it at `.agents/skills/<skill-name>/scripts/<file>.py` or
+`scripts/<file>.py`. A Python helper dropped loose at `.agents/skills/<skill-name>/<file>.py` is
+OFF THE EDITABLE SURFACE and rejected at validation, leaving the skill invoking a file that does
+not exist.
+
+THE DELIVERABLE'S SHAPE BELONGS TO THE REQUEST, NOT TO YOU. A harness changes HOW the agent
+works; it must never change WHAT SHAPE it delivers. Where the task names fields, columns, sheets,
+sections or an order, that shape is part of what was asked for. A component that tells the agent
+to add explanatory columns, restate a derivation inside the artifact, rename a header for
+clarity, or surface intermediate values so a reviewer can check them is CHANGING THE DELIVERABLE
+-- and a downstream reader or importer keys on exact names and positions. Guidance that makes the
+agent's reasoning visible belongs in the harness text or the trajectory, never in the artifact.
+A value the task asks for must be delivered AS A VALUE: a formula, a placeholder or a
+described-but-unperformed calculation leaves the reader to finish the work.
+
+# HOW TO MAKE A CHANGE
+
+The harness is in `context/harness/`, and it is YOURS TO EDIT. Open the files, change them in
+place with your normal tools, and create new ones where a new component is the right lever.
+Your edits on disk ARE the proposal -- there is no separate format to reproduce them in, and
+nothing you write in this reply changes the harness.
+
+- Files you do not touch are inherited unchanged. Do not rewrite a file to keep it the same.
+- Delete a file to remove that component.
+- If the evidence does not argue for any change, leave everything as it is and say KEEP_BASE
+  in your notes. That is a real answer, not a failure: adaptation the evidence does not support
+  costs context and buys nothing.
+
+Then reply with ONE `<notes>` block and nothing else: for each change, the moment in a
+trajectory that motivated it. The notes are read by a person, not applied by a machine."""
+
+
 GENERALIZE = """\
 # GROUND IT IN THIS WORKSPACE, SHAPE IT FOR THE {DOMAIN_WORD_UPPER}
 
@@ -513,6 +621,55 @@ Hard rules, each one learned from a previous failure:
   surface."""
 
 
+_TTS_SURFACE_HEAD_ANTIGRAVITY = """\
+# EDITABLE HARNESS SURFACE
+
+You may write ONLY these paths. Anything else is off the editable surface: it is dropped before
+your work is used, however good it is.
+
+| path | component | when it is in context |
+|---|---|---|
+| `AGENTS.md` / `GEMINI.md` / `.agents/AGENTS.md` | c1 persona, procedure, universal rules | ALWAYS ON -- hard-capped at 24,000 bytes per file |
+| `.agents/rules/<name>.md` | c2 modular guardrails and conditional rules | YAML frontmatter `trigger: model_decision` or `always_on`; hard-capped at 24,000 bytes per file |
+| `LongTermMEMORY.md` / `.agents/LongTermMEMORY.md` | c3 durable domain facts | ALWAYS ON -- same cost |
+| `.agents/mcp_config.json` / `mcp_config.json` | c4 MCP tool servers | `mcpServers` mapping server names to Stdio (`command`/`args`/`env`) or Streamable HTTP (`url`) configs |
+| `.agents/agents/<name>.md` | c5 delegated subagent role | invoked ON DEMAND via `invoke_subagent`, in its OWN context |
+| `.agents/skills/<name>/SKILL.md` (plus `scripts/*`, `references/*`, `resources/*`, `examples/*`, `.agents/skills.json`) | c6 reusable workflow | name+description advertised; the BODY is read ON DEMAND |
+| `scripts/<name>.py` and `.agents/skills/<name>/scripts/<name>.py` | c7 deterministic Python helper | run ON DEMAND via command execution |
+| `.agents/hooks.json` / `hooks.json` and `plugins/<name>/` | c8 lifecycle hooks and plugin bundles | fire INSIDE the tool loop (`SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation`, `Stop`) |
+
+## The two on-demand levers that are easy to get wrong
+
+`.agents/agents/<name>.md` -- frontmatter needs `name:` and `description:` (plus optional `model:
+inherit|flash_lite|flash|pro` and `subagent: true`); invoked via `invoke_subagent` in a SEPARATE
+context. It sees only what its own file and the invocation say, never the main conversation, and
+it returns text. Worth it for exactly one shape of problem -- a bounded sub-task whose inputs are
+large and whose ANSWER is small. A bad trade when the output is as big as the input.
+
+`.agents/hooks.json` / `hooks.json` and `plugins/<name>/` -- lifecycle hooks map an event
+(`SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation`, `Stop`) to
+matcher entries with "command"-type hooks receiving the event as JSON on stdin. Plugin bundles
+under `plugins/<name>/` package `plugin.json`, root `hooks.json` (never `hooks/hooks.json`),
+`mcp_config.json`, `rules/AGENTS.md`, `skills/`, and `agents/`. Unlike prose, hooks act in the
+tool loop rather than in the prompt, which is the only way to enforce something the model cannot
+skip. Keep commands fast and non-interactive; put real logic in a `scripts/` helper the hook
+calls.
+
+Both levers are rare in the harnesses adopted so far. Read that as a gap in what has been tried,
+not as a verdict -- but still add one only where a trajectory shows the failure it would fix.
+
+Hard rules, each one learned from a previous failure:
+- The single most common failure of this harness family is producing NO deliverable because the
+  model exhausted its output budget on reasoning. Always-on prose makes that WORSE. Prefer an
+  on-demand skill or `trigger: model_decision` rule over new always-on prose; `AGENTS.md` and
+  `.agents/rules/*.md` are hard-capped at 24,000 bytes per file.
+- A skill's literal directory name must appear in `AGENTS.md` or `.agents/rules/` as a trigger,
+  or the skill is never opened.
+- `scripts/*.py` filenames must be snake_case and must compile under py_compile.
+- Never write `harness.yaml` or other runtime-owned files: they are not on the editable
+  surface."""
+
+
 _TTS_INV = """\
 # YOUR DIMENSION: INVARIANT -- how the agent works, independent of the subject
 
@@ -629,6 +786,13 @@ def _build_surface_texts() -> dict[str, _SurfaceText]:
             _surface_part(_SURFACE_CODEX, "# HOW TO MAKE A CHANGE"),
         ]
     )
+    agy_tts = "\n\n".join(
+        [
+            _TTS_SURFACE_HEAD_ANTIGRAVITY,
+            _surface_part(_SURFACE_ANTIGRAVITY, "A skill only exists", "THE DELIVERABLE'S SHAPE"),
+            _surface_part(_SURFACE_ANTIGRAVITY, "# HOW TO MAKE A CHANGE"),
+        ]
+    )
     return {
         "opencode": _SurfaceText(
             surface_md=_SURFACE_OPENCODE,
@@ -657,6 +821,21 @@ def _build_surface_texts() -> dict[str, _SurfaceText]:
                 "that trigger line in the same edit.",
             ),
             tts_surface=cx_tts,
+        ),
+        "antigravity": _SurfaceText(
+            surface_md=_SURFACE_ANTIGRAVITY,
+            inv=_INV_TEMPLATE.replace(
+                "__LOOP_LEVER__",
+                "hook in `.agents/hooks.json` (e.g. `PreToolUse`, `PostToolUse`, or `Stop`) "
+                "-- for example, blocking premature completion or verifying deliverables before "
+                "stopping",
+            ),
+            dom=_DOM_TEMPLATE.replace(
+                "__TRIGGER_SENTENCE__",
+                "A skill exists only once its name appears in `AGENTS.md` or `.agents/rules/` "
+                "as a trigger: write that trigger line in the same edit.",
+            ),
+            tts_surface=agy_tts,
         ),
     }
 
