@@ -23,7 +23,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from harness2.cli.inspect import inspect_session, main
+from harness2.cli.inspect import inspect_session, main, sanitize_user_input
 
 
 class CliInspectTests(unittest.TestCase):
@@ -690,6 +690,105 @@ class CliInspectTests(unittest.TestCase):
             parsed = json.loads(f.getvalue())
             self.assertEqual(parsed["sessions_inspected"], 2)
             self.assertEqual(len(parsed["sessions"]), 2)
+
+    def test_user_input_sanitization_and_correction_filtering(self):
+        # Unit test sanitize_user_input directly
+        self.assertEqual(
+            sanitize_user_input(
+                "<USER_SETTINGS_CHANGE>\nmodel: use opus instead of sonnet\n</USER_SETTINGS_CHANGE>"
+            ),
+            "",
+        )
+        self.assertEqual(
+            sanitize_user_input(
+                "<ADDITIONAL_METADATA>\nsome metadata\n</ADDITIONAL_METADATA>\n"
+                "<USER_REQUEST>\nDo the task\n</USER_REQUEST>"
+            ),
+            "Do the task",
+        )
+        self.assertEqual(
+            sanitize_user_input("Bare user prompt without tags"),
+            "Bare user prompt without tags",
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir) / "workspace"
+            ws.mkdir()
+            transcript_path = ws / "transcript.jsonl"
+
+            # Case 1: Metadata block with "instead of" should NOT trigger user correction
+            events_benign = [
+                {
+                    "step_index": 0,
+                    "source": "USER",
+                    "type": "USER_INPUT",
+                    "content": (
+                        "<USER_SETTINGS_CHANGE>\n"
+                        "Use claude-3-5-sonnet instead of gpt-4o.\n"
+                        "</USER_SETTINGS_CHANGE>\n"
+                        "<ADDITIONAL_METADATA>\n"
+                        "Note: run pytest instead of tox\n"
+                        "</ADDITIONAL_METADATA>\n"
+                        "<USER_REQUEST>\n"
+                        "Please implement the requested feature.\n"
+                        "</USER_REQUEST>"
+                    ),
+                },
+                {
+                    "step_index": 1,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "content": "Done.",
+                },
+            ]
+            transcript_path.write_text(
+                "\n".join(json.dumps(e) for e in events_benign), encoding="utf-8"
+            )
+            res1 = inspect_session(workspace=ws, transcript=transcript_path)
+            self.assertTrue(res1["ok"])
+            self.assertEqual(len(res1["defects"]), 0)
+
+            # Case 2: User correction inside <USER_REQUEST> MUST trigger user correction
+            events_req_corr = [
+                {
+                    "step_index": 0,
+                    "source": "USER",
+                    "type": "USER_INPUT",
+                    "content": (
+                        "<ADDITIONAL_METADATA>\ninfo\n</ADDITIONAL_METADATA>\n"
+                        "<USER_REQUEST>\n"
+                        "No, that is wrong, use pytest instead of unittest.\n"
+                        "</USER_REQUEST>"
+                    ),
+                },
+            ]
+            transcript_path.write_text(
+                "\n".join(json.dumps(e) for e in events_req_corr), encoding="utf-8"
+            )
+            res2 = inspect_session(workspace=ws, transcript=transcript_path)
+            self.assertFalse(res2["ok"])
+            self.assertEqual(len(res2["defects"]), 1)
+            self.assertEqual(res2["defects"][0]["type"], "user_correction")
+            self.assertIn("pytest instead of unittest", res2["defects"][0]["message"])
+
+            # Case 3: Bare user input (no <USER_REQUEST> tags) with correction MUST trigger user correction
+            events_bare_corr = [
+                {
+                    "step_index": 0,
+                    "source": "USER",
+                    "type": "USER_INPUT",
+                    "content": "No, that didn't work. Fix the bug.",
+                },
+            ]
+            transcript_path.write_text(
+                "\n".join(json.dumps(e) for e in events_bare_corr), encoding="utf-8"
+            )
+            res3 = inspect_session(workspace=ws, transcript=transcript_path)
+            self.assertFalse(res3["ok"])
+            self.assertEqual(len(res3["defects"]), 1)
+            self.assertEqual(res3["defects"][0]["type"], "user_correction")
+            self.assertEqual(res3["defects"][0]["message"], "No, that didn't work. Fix the bug.")
 
 
 if __name__ == "__main__":

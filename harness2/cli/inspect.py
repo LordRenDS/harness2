@@ -113,6 +113,23 @@ def detect_user_correction(text: str) -> str | None:
     return None
 
 
+_USER_REQ_RX = re.compile(r"<USER_REQUEST>(.*?)</USER_REQUEST>", re.S | re.I)
+_METADATA_BLOCKS_RX = re.compile(
+    r"<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SYSTEM_MESSAGE)>.*?</\1>",
+    re.S | re.I,
+)
+
+
+def sanitize_user_input(text: str) -> str:
+    """Extract <USER_REQUEST> if present; otherwise strip metadata blocks."""
+    if not text:
+        return ""
+    matches = _USER_REQ_RX.findall(text)
+    if matches:
+        return "\n".join(m.strip() for m in matches).strip()
+    return _METADATA_BLOCKS_RX.sub("", text).strip()
+
+
 def identify_candidate_levers(workspace: Path) -> dict[str, Any]:
     """Identify existing and potential harness levers in target workspace."""
     workspace = Path(workspace)
@@ -559,9 +576,12 @@ def inspect_session(
                     ev_type == "USER_INPUT"
                     or (source in ("USER", "USER_EXPLICIT") and ev_type != "SYSTEM_MESSAGE")
                 ):
-                    content = _text_of(
+                    raw_content = _text_of(
                         obj.get("content") or obj.get("text") or obj.get("message")
                     ).strip()
+                    content = sanitize_user_input(raw_content)
+                    if not content:
+                        continue
                     matched = detect_user_correction(content)
                     if matched:
                         sess_user_correction_count += 1

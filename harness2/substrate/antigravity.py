@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import unquote, urlparse
 
+from .. import config
 from ..core import runmark as RM
 from ..core import spec as _spec
 from ..core import tree as HT
@@ -1346,6 +1347,10 @@ class AntigravitySubstrate:
     def surface(self) -> SurfaceSpec:
         return ANTIGRAVITY_SURFACE
 
+    def run_env(self, base_env: Mapping[str, str] | None = None) -> dict[str, str]:
+        """Return copy of base_env (default os.environ) with runner and host secrets removed."""
+        return config.scrub_env(base_env)
+
     def materialise(
         self,
         tree_dir: Path,
@@ -1494,6 +1499,7 @@ class AntigravitySubstrate:
                     proc = subprocess.run(
                         cmd,
                         cwd=str(run_dir),
+                        env=self.run_env(),
                         capture_output=True,
                         text=True,
                         timeout=timeout,
@@ -1501,16 +1507,22 @@ class AntigravitySubstrate:
                     )
                     raw_out = proc.stdout or ""
                     steps = parse_agy_stream_output(raw_out, prompt=task_prompt)
-                    if (
-                        proc.returncode != 0
-                        and (proc.stderr or "").strip()
-                        and not any(s.get("status") == "ERROR" for s in steps)
-                    ):
+                    if proc.returncode != 0 and not any(s.get("status") == "ERROR" for s in steps):
+                        err_text = (proc.stderr or "").strip()
+                        if not err_text:
+                            if proc.returncode in (-9, 137):
+                                err_text = f"Process was killed with SIGKILL ({proc.returncode})"
+                            elif proc.returncode == 124:
+                                err_text = "Process was stopped at timeout (exit 124)"
+                            elif proc.returncode < 0:
+                                err_text = f"Process was killed by signal {-proc.returncode}"
+                            else:
+                                err_text = f"Process exited with status {proc.returncode}"
                         steps.append({
                             "step_index": len(steps),
                             "type": "PLANNER_RESPONSE",
                             "status": "ERROR",
-                            "error": proc.stderr.strip(),
+                            "error": err_text,
                         })
                 except subprocess.TimeoutExpired as exc:
                     partial = (
@@ -1539,6 +1551,7 @@ class AntigravitySubstrate:
                             test_cmd,
                             shell=True,
                             cwd=str(run_dir),
+                            env=self.run_env(),
                             capture_output=True,
                             text=True,
                             timeout=timeout,

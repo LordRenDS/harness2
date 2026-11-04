@@ -16,6 +16,7 @@
 
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -46,7 +47,7 @@ print(json.dumps({"type": "step_finish", "part": {"type": "step-finish", "reason
 """
 
 
-@unittest.skipUnless(shutil.which("timeout"), "the runner needs GNU timeout")
+@unittest.skipUnless(shutil.which("timeout") and sys.platform != "win32", "the runner needs GNU timeout")
 class KilledRolloutTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

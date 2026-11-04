@@ -59,6 +59,7 @@ def write_fixture(root, seed, passed):
     _write_summary(task_dir / "summary.json", result)
 
 
+@unittest.skipUnless(Path("/bin/bash").exists(), "requires /bin/bash (Unix)")
 class RunnerSeedTests(unittest.TestCase):
     def run_script(self, runner, args, *, real=False, stale=False):
         with tempfile.TemporaryDirectory() as temporary:

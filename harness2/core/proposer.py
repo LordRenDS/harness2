@@ -369,6 +369,11 @@ class Proposer:
             timeout=wall,
             errors="replace",
         )
+        if p.returncode != 0:
+            tail = (p.stderr or "").strip()[-300:]
+            out_tail = (p.stdout or "").strip()[-300:]
+            err_msg = tail or out_tail or f"rc={p.returncode}"
+            return "", 0.0, f"rc={p.returncode}: {err_msg}"
         ans = out / "answer.md"
         if ans.is_file() and ans.read_text(encoding="utf-8", errors="replace").strip():
             return ans.read_text(encoding="utf-8", errors="replace"), 0.0, ""

@@ -25,7 +25,7 @@ from unittest.mock import patch
 
 from harness2.cli._common import SUBSTRATES
 from harness2.core import runmark as RM
-from harness2.core.proposer import ChannelSpec, Proposer
+from harness2.core.proposer import ChannelSpec, Proposer, ProposerError
 from harness2.substrate import (
     ANTIGRAVITY_SURFACE,
     AntigravitySubstrate,
@@ -411,6 +411,140 @@ class AntigravitySubstrateTests(unittest.TestCase):
         self.assertIn("text", cmd)
         self.assertIn("90s", cmd)
         self.assertNotIn("--model", cmd)
+
+    def test_run_env_scrubs_secrets(self):
+        sub = AntigravitySubstrate()
+        dirty = {
+            "OPENAI_API_KEY": "sk-secret",
+            "ANTHROPIC_API_KEY": "ant-secret",
+            "HARNESS2_JUDGE_API_KEY": "secret-judge",
+            "GITHUB_TOKEN": "ghp_tok",
+            "SAFE_VAR": "hello",
+            "GOOGLE_APPLICATION_CREDENTIALS": "/creds.json",
+        }
+        clean = sub.run_env(dirty)
+        for secret in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "HARNESS2_JUDGE_API_KEY", "GITHUB_TOKEN"):
+            self.assertNotIn(secret, clean)
+        self.assertEqual(clean.get("SAFE_VAR"), "hello")
+        self.assertEqual(clean.get("GOOGLE_APPLICATION_CREDENTIALS"), "/creds.json")
+
+    def test_execute_passes_scrubbed_env(self):
+        runs_root = self.tmp_path / "env_runs"
+        sub = AntigravitySubstrate(runs_root=runs_root, run_agy=True)
+        tree_dir = self._create_sample_tree()
+        install = sub.materialise(
+            tree_dir,
+            None,
+            {"task_prompt": "Task 1", "test_cmd": "echo test"},
+        )
+        passed_envs = []
+
+        def fake_subprocess_run(cmd, *args, **kwargs):
+            passed_envs.append(kwargs.get("env"))
+            if isinstance(cmd, list):
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            return SimpleNamespace(returncode=0, stdout="passed", stderr="")
+
+        with patch.dict("os.environ", {"HARNESS2_JUDGE_API_KEY": "secret", "USER_ENV": "val"}):
+            with patch("harness2.substrate.antigravity.find_agy_bin", return_value="agy"):
+                with patch("harness2.substrate.antigravity.subprocess.run", side_effect=fake_subprocess_run):
+                    sub.execute("task-env", install, ["run_1"], timeout=60)
+
+        self.assertEqual(len(passed_envs), 2)
+        for env_dict in passed_envs:
+            self.assertIsNotNone(env_dict)
+            self.assertNotIn("HARNESS2_JUDGE_API_KEY", env_dict)
+            self.assertEqual(env_dict.get("USER_ENV"), "val")
+        shutil.rmtree(install.staging_dir, ignore_errors=True)
+
+    def test_execute_records_exit_code_when_stderr_empty(self):
+        runs_root = self.tmp_path / "exit_runs"
+        sub = AntigravitySubstrate(runs_root=runs_root, run_agy=True)
+        tree_dir = self._create_sample_tree()
+        install = sub.materialise(tree_dir, None, {"task_prompt": "Task fail"})
+
+        cases = [
+            (1, "", "Process exited with status 1"),
+            (124, "", "Process was stopped at timeout (exit 124)"),
+            (-9, "", "Process was killed with SIGKILL (-9)"),
+            (137, "", "Process was killed with SIGKILL (137)"),
+            (-15, "", "Process was killed by signal 15"),
+            (2, "custom stderr message", "custom stderr message"),
+        ]
+
+        for rc, stderr_text, expected_error in cases:
+            with self.subTest(rc=rc, stderr=stderr_text):
+                def fake_run(cmd, *args, **kwargs):
+                    return SimpleNamespace(returncode=rc, stdout="", stderr=stderr_text)
+
+                with patch("harness2.substrate.antigravity.find_agy_bin", return_value="agy"):
+                    with patch("harness2.substrate.antigravity.subprocess.run", side_effect=fake_run):
+                        dirs = sub.execute(f"task-{rc}", install, [f"run_{rc}"], timeout=30)
+                transcript = (dirs[0] / "transcript.jsonl").read_text(encoding="utf-8")
+                records = [json.loads(line) for line in transcript.splitlines() if line.strip()]
+                error_steps = [s for s in records if s.get("status") == "ERROR"]
+                self.assertEqual(len(error_steps), 1)
+                self.assertEqual(error_steps[0]["error"], expected_error)
+
+        shutil.rmtree(install.staging_dir, ignore_errors=True)
+
+    def test_proposer_agy_cli_nonzero_returncode_fails(self):
+        ctx_dir = self.tmp_path / "ctx_fail"
+        ctx_dir.mkdir(parents=True, exist_ok=True)
+        audit_dir = self.tmp_path / "audit_fail"
+        spec = ChannelSpec(kind="agy_cli", model="", effort="medium", timeout=90)
+        proposer = Proposer(spec=spec, audit_dir=audit_dir, attempts=1)
+
+        # 1. Direct _run_agy_cli test: plant answer.md and stdout, ensure nonzero rc rejects it
+        cwd = self.tmp_path / "cwd_agy"
+        cwd.mkdir(parents=True, exist_ok=True)
+        out = cwd / "out"
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "answer.md").write_text("Should NOT be returned!", encoding="utf-8")
+
+        fake_res = SimpleNamespace(
+            returncode=1,
+            stdout="Stdout output that should be ignored",
+            stderr="Fatal error: process crashed",
+        )
+        with patch("harness2.core.proposer.subprocess.run", return_value=fake_res):
+            txt, cost, err = proposer._run_agy_cli(cwd, "Do something", "system", 90)
+            self.assertEqual(txt, "")
+            self.assertEqual(cost, 0.0)
+            self.assertIn("rc=1", err)
+            self.assertIn("Fatal error: process crashed", err)
+
+        # 2. Fallback to stdout when stderr is empty
+        fake_res_out = SimpleNamespace(
+            returncode=2,
+            stdout="Stdout error description",
+            stderr="",
+        )
+        with patch("harness2.core.proposer.subprocess.run", return_value=fake_res_out):
+            txt, cost, err = proposer._run_agy_cli(cwd, "Do something", "system", 90)
+            self.assertEqual(txt, "")
+            self.assertIn("rc=2", err)
+            self.assertIn("Stdout error description", err)
+
+        # 3. Fallback to rc when both stdout and stderr are empty
+        fake_res_empty = SimpleNamespace(returncode=3, stdout="", stderr="")
+        with patch("harness2.core.proposer.subprocess.run", return_value=fake_res_empty):
+            txt, cost, err = proposer._run_agy_cli(cwd, "Do something", "system", 90)
+            self.assertEqual(txt, "")
+            self.assertEqual(err, "rc=3: rc=3")
+
+        # 4. Proposer.call raising ProposerError on non-zero returncode
+        with patch("harness2.core.proposer.subprocess.run", return_value=fake_res):
+            with self.assertRaises(ProposerError) as caught:
+                proposer.call(
+                    "Do something",
+                    ctx_dir,
+                    "inv1",
+                )
+            self.assertIn("rc=1", str(caught.exception))
+            self.assertIn("Fatal error: process crashed", str(caught.exception))
+            self.assertFalse(proposer._calls[-1].ok)
+            self.assertEqual(proposer._calls[-1].text, "")
 
 
 if __name__ == "__main__":

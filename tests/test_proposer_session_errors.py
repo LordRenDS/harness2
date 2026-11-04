@@ -16,6 +16,7 @@
 """Pinned OpenCode JSONL protocol stand-ins; no executor or model is contacted."""
 
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,19 +55,38 @@ class ProposerSessionErrorsTests(unittest.TestCase):
                         "error": {"name": "APIError", "data": {"message": "provider unavailable"}},
                     }
                 )
-            executable = root / "protocol-standin"
-            executable.write_text(
-                "#!/usr/bin/env python3\nfrom pathlib import Path\n"
-                + (
-                    "Path('output/answer.md').write_text('partial or final answer')\n"
-                    if answer_file
-                    else ""
+            if sys.platform == "win32":
+                py_script = root / "protocol_standin.py"
+                py_script.write_text(
+                    "from pathlib import Path\n"
+                    + (
+                        "Path('output/answer.md').write_text('partial or final answer')\n"
+                        if answer_file
+                        else ""
+                    )
+                    + "print("
+                    + repr("\n".join(json.dumps(e) for e in events))
+                    + ")\n",
+                    encoding="utf-8",
                 )
-                + "print("
-                + repr("\n".join(json.dumps(e) for e in events))
-                + ")\n"
-            )
-            executable.chmod(0o700)
+                executable = root / "protocol-standin.cmd"
+                executable.write_text(
+                    f'@echo off\n"{sys.executable}" "{py_script}" %*\n', encoding="utf-8"
+                )
+            else:
+                executable = root / "protocol-standin"
+                executable.write_text(
+                    "#!/usr/bin/env python3\nfrom pathlib import Path\n"
+                    + (
+                        "Path('output/answer.md').write_text('partial or final answer')\n"
+                        if answer_file
+                        else ""
+                    )
+                    + "print("
+                    + repr("\n".join(json.dumps(e) for e in events))
+                    + ")\n"
+                )
+                executable.chmod(0o700)
             audit = root / "audit"
             proposer = Proposer(
                 ChannelSpec("opencode", "local/protocol-fixture"), audit_dir=audit, attempts=1

@@ -34,10 +34,12 @@ class SubprocessEnvTests(unittest.TestCase):
 
     def test_scrub_env_across_launchers(self):
         from harness2.benchmarks import jobbench, lab, workbuddy
+        from harness2.substrate.antigravity import AntigravitySubstrate
         from harness2.substrate.base import Install, RunRequest
         from harness2.substrate.codex import CodexSubstrate
 
         cx = CodexSubstrate()
+        agy = AntigravitySubstrate()
         prop_inst = Proposer(self.proposer.spec, audit_dir=self.root / "audit_env")
         host = {
             "HARNESS2_JUDGE_API_KEY": "secret-judge",
@@ -66,6 +68,7 @@ class SubprocessEnvTests(unittest.TestCase):
                 "proposer": prop_inst.env(),
                 "opencode": self.adapter.substrate.run_env(config.os.environ, self.root),
                 "codex": cx.exec_env(config.os.environ, codex_home=self.root),
+                "antigravity": agy.run_env(),
                 "lab": lab._lab_env(),
             }
             for name, env_map in launchers.items():
