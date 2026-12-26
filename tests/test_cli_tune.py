@@ -509,6 +509,379 @@ class CliTuneTests(unittest.TestCase):
         self.assertFalse(data_ok["quota_gate_blocked"])
         self.assertEqual(data_ok["finals"], ["agg1"])
 
+    def test_probe_and_apply_reject_off_surface_files(self) -> None:
+        transcript = self._write_transcript(self.root / "sessions" / "s1" / "transcript.jsonl")
+        out_dir = self.root / "tune_off_surface"
+        self._run_cli(
+            [
+                "prepare",
+                "--workspace",
+                str(self.workspace),
+                "--transcript",
+                str(transcript),
+                "--out-dir",
+                str(out_dir),
+                "--json",
+            ]
+        )
+        # Drop an off-surface file into context/harness/
+        (out_dir / "context" / "harness" / "rogue.txt").write_text("bad", encoding="utf-8")
+
+        rc_probe, data_probe = self._run_cli(
+            [
+                "probe",
+                "--context-dir",
+                str(out_dir),
+                "--workspace",
+                str(self.workspace),
+                "--approve-quota",
+                "--json",
+            ]
+        )
+        self.assertEqual(rc_probe, 1)
+        self.assertFalse(data_probe["ok"])
+        self.assertIn("rogue.txt", data_probe["error"])
+
+        rc_apply, data_apply = self._run_cli(
+            [
+                "apply",
+                "--context-dir",
+                str(out_dir),
+                "--workspace",
+                str(self.workspace),
+                "--scope",
+                "project",
+                "--json",
+            ]
+        )
+        self.assertEqual(rc_apply, 1)
+        self.assertFalse(data_apply["ok"])
+        self.assertIn("rogue.txt", data_apply["error"])
+
+    def test_apply_dry_run_and_global_scripts_warning(self) -> None:
+        transcript = self._write_transcript(self.root / "sessions" / "s1" / "transcript.jsonl")
+        out_dir = self.root / "tune_dry_run"
+        glob_cfg = self.root / "glob_cfg_dry"
+        self._run_cli(
+            [
+                "prepare",
+                "--workspace",
+                str(self.workspace),
+                "--transcript",
+                str(transcript),
+                "--out-dir",
+                str(out_dir),
+                "--json",
+            ]
+        )
+        s_file = out_dir / "context" / "harness" / "scripts" / "check_env.py"
+        s_file.parent.mkdir(parents=True, exist_ok=True)
+        s_file.write_text("print('ok')\n", encoding="utf-8")
+
+        rc, data = self._run_cli(
+            [
+                "apply",
+                "--context-dir",
+                str(out_dir),
+                "--workspace",
+                str(self.workspace),
+                "--scope",
+                "global",
+                "--global-config-dir",
+                str(glob_cfg),
+                "--dry-run",
+                "--json",
+            ]
+        )
+        self.assertEqual(rc, 0)
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["dry_run"])
+        self.assertIn("scripts/check_env.py", data["diff"]["added"])
+        self.assertTrue(any("scripts/" in w for w in data.get("warnings", [])))
+        self.assertFalse((glob_cfg / "scripts" / "check_env.py").exists())
+
+    def test_record_subcommand_logs_negative_experience_without_applying(self) -> None:
+        transcript = self._write_transcript(self.root / "sessions" / "s1" / "transcript.jsonl")
+        out_dir = self.root / "tune_record"
+        proj_lib = self.root / "proj_lib_rec"
+        self._run_cli(
+            [
+                "prepare",
+                "--workspace",
+                str(self.workspace),
+                "--transcript",
+                str(transcript),
+                "--out-dir",
+                str(out_dir),
+                "--project-lib",
+                str(proj_lib),
+                "--json",
+            ]
+        )
+        # Edit candidate harness (should NOT be written to workspace by record)
+        rule_file = out_dir / "context" / "harness" / ".agents" / "rules" / "bad-rule.md"
+        rule_file.parent.mkdir(parents=True, exist_ok=True)
+        rule_file.write_text("Bad rule that hurt tests.\n", encoding="utf-8")
+
+        # Missing cue/lesson/evidence -> fails with exit 1
+        rc_bad, data_bad = self._run_cli(
+            [
+                "record",
+                "--context-dir",
+                str(out_dir),
+                "--workspace",
+                str(self.workspace),
+                "--project-lib",
+                str(proj_lib),
+                "--verdict",
+                "hurt",
+                "--json",
+            ]
+        )
+        self.assertEqual(rc_bad, 1)
+        self.assertFalse(data_bad["ok"])
+
+        # Full record succeeds without modifying workspace
+        rc_ok, data_ok = self._run_cli(
+            [
+                "record",
+                "--context-dir",
+                str(out_dir),
+                "--workspace",
+                str(self.workspace),
+                "--scope",
+                "project",
+                "--project-lib",
+                str(proj_lib),
+                "--case-id",
+                "bad-rule-01",
+                "--cue",
+                "When tests fail with fixture errors",
+                "--lesson",
+                "Do not add blanket skip rules",
+                "--evidence",
+                "probe regressed from 0 to 2 failures",
+                "--verdict",
+                "hurt",
+                "--confidence",
+                "high",
+                "--json",
+            ]
+        )
+        self.assertEqual(rc_ok, 0)
+        self.assertTrue(data_ok["ok"])
+        self.assertFalse((self.workspace / ".agents" / "rules" / "bad-rule.md").exists())
+        exp_md = Path(data_ok["experience_dir"]) / "EXPERIENCE.md"
+        self.assertTrue(exp_md.is_file())
+        self.assertIn("hurt", exp_md.read_text(encoding="utf-8"))
+
+    def test_select_prepare_only_and_quota_gate(self) -> None:
+        transcript = self._write_transcript(self.root / "sessions" / "s1" / "transcript.jsonl")
+        out_dir = self.root / "tune_select"
+        self._run_cli(
+            [
+                "prepare",
+                "--workspace",
+                str(self.workspace),
+                "--transcript",
+                str(transcript),
+                "--out-dir",
+                str(out_dir),
+                "--json",
+            ]
+        )
+        # Create two candidate probe run directories
+        for cid in ("cand1", "cand2"):
+            cdir = out_dir / "probe_runs" / "probe" / cid
+            cdir.mkdir(parents=True, exist_ok=True)
+            (cdir / "transcript.jsonl").write_text(
+                json.dumps({"step_index": 0, "type": "PLANNER_RESPONSE", "content": f"Output from {cid}"}) + "\n",
+                encoding="utf-8",
+            )
+            (cdir / "test_result.json").write_text(
+                json.dumps({"ok": True, "returncode": 0, "stdout": f"{cid} passed", "stderr": ""}),
+                encoding="utf-8",
+            )
+
+        # 1. --prepare-only runs with 0 quota
+        rc_prep, data_prep = self._run_cli(
+            [
+                "select",
+                "--context-dir",
+                str(out_dir),
+                "--workspace",
+                str(self.workspace),
+                "--prepare-only",
+                "--json",
+            ]
+        )
+        self.assertEqual(rc_prep, 0)
+        self.assertTrue(data_prep["ok"])
+        self.assertEqual(data_prep["mode"], "prepare-only")
+        self.assertTrue(Path(data_prep["mission"]).is_file())
+        sel_dir = Path(data_prep["selection_dir"])
+        self.assertTrue((sel_dir / "id_map.json").is_file())
+        self.assertTrue((sel_dir / "candidates" / "A.md").is_file())
+        self.assertTrue((sel_dir / "candidates" / "B.md").is_file())
+
+        # 2. Without --prepare-only and without --approve-quota -> exit 2
+        rc_blk, data_blk = self._run_cli(
+            [
+                "select",
+                "--context-dir",
+                str(out_dir),
+                "--workspace",
+                str(self.workspace),
+                "--json",
+            ]
+        )
+        self.assertEqual(rc_blk, 2)
+        self.assertTrue(data_blk["quota_gate_blocked"])
+        self.assertEqual(data_blk["estimated_sessions"], 1)
+
+        # 3. With --approve-quota -> invokes selection.run_selection
+        from harness2.core.selection import Selection
+
+        fake_sel = Selection(
+            task_id="probe",
+            mode="agg",
+            k=1,
+            chosen_id="A",
+            chosen_label="cand1",
+            ok=True,
+            why="cand1 passed cleanly",
+        )
+        with patch("harness2.cli.tune.selection.run_selection", return_value=fake_sel) as mock_sel:
+            rc_sel, data_sel = self._run_cli(
+                [
+                    "select",
+                    "--context-dir",
+                    str(out_dir),
+                    "--workspace",
+                    str(self.workspace),
+                    "--approve-quota",
+                    "--json",
+                ]
+            )
+            mock_sel.assert_called_once()
+        self.assertEqual(rc_sel, 0)
+        self.assertTrue(data_sel["ok"])
+        self.assertEqual(data_sel["chosen_label"], "cand1")
+
+    def test_probe_creates_distinct_run_dirs_on_repeat(self) -> None:
+        transcript = self._write_transcript(self.root / "sessions" / "s1" / "transcript.jsonl")
+        out_dir = self.root / "tune_probe_repeat"
+        self._run_cli(
+            [
+                "prepare",
+                "--workspace",
+                str(self.workspace),
+                "--transcript",
+                str(transcript),
+                "--out-dir",
+                str(out_dir),
+                "--json",
+            ]
+        )
+
+        def fake_subproc(cmd, *args, **kwargs):
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps({"role": "assistant", "content": "ok"}),
+                stderr="",
+            )
+
+        with patch("harness2.substrate.antigravity.find_agy_bin", return_value="agy.exe"):
+            with patch("harness2.substrate.antigravity.subprocess.run", side_effect=fake_subproc):
+                rc1, d1 = self._run_cli(
+                    ["probe", "--context-dir", str(out_dir), "--workspace", str(self.workspace), "--approve-quota", "--json"]
+                )
+                import time
+                time.sleep(0.01)
+                rc2, d2 = self._run_cli(
+                    ["probe", "--context-dir", str(out_dir), "--workspace", str(self.workspace), "--approve-quota", "--json"]
+                )
+        self.assertEqual(rc1, 0)
+        self.assertEqual(rc2, 0)
+        self.assertNotEqual(d1["run_dir"], d2["run_dir"])
+
+    def test_run_executes_selection_reflection_and_library_recording(self) -> None:
+        from harness2.core.recursion import ModeResult, Stage
+        from harness2.core.selection import Selection
+        from harness2.core.spec import RunView
+
+        transcript = self._write_transcript(self.root / "sessions" / "s1" / "transcript.jsonl")
+        proj_lib = self.root / "proj_lib_run"
+        work_dir = self.root / "run_work"
+        final_run_dir = work_dir / "runs" / "workspace-task" / "agg1"
+        final_run_dir.mkdir(parents=True, exist_ok=True)
+        (final_run_dir / "transcript.jsonl").write_text(
+            json.dumps({"step_index": 0, "type": "PLANNER_RESPONSE", "content": "Fixed auth tests."}) + "\n",
+            encoding="utf-8",
+        )
+        h_dir = work_dir / "harnesses" / "agg1"
+        h_dir.mkdir(parents=True, exist_ok=True)
+        (h_dir / "AGENTS.md").write_text("# Updated\n", encoding="utf-8")
+
+        fake_rv = RunView(
+            label="agg1",
+            run_id="workspace-task-agg1",
+            run_dir=final_run_dir,
+            ok=True,
+            delivered=True,
+        )
+        fake_mode_res = ModeResult(
+            mode="agg",
+            task_id="workspace-task",
+            k=1,
+            stages=[Stage(label="agg1", dim="AGG", tree={"AGENTS.md": "# Updated\n"}, notes="added rule")],
+            trees={"agg1": {"AGENTS.md": "# Updated\n"}},
+            rollouts={"agg1": fake_rv},
+            finals=["agg1"],
+        )
+
+        def fake_reflect(task_id, sel, candidates, **kwargs):
+            sel.experience = {
+                "cue": "When auth pytest fails",
+                "lesson": "Preserve fixtures",
+                "evidence": "agg1 passed cleanly",
+                "confidence": "high",
+            }
+            return sel.experience
+
+        with patch("harness2.cli.tune.recursion.run_parallel", return_value=fake_mode_res):
+            with patch("harness2.cli.tune.selection.reflect_adoption", side_effect=fake_reflect) as mock_refl:
+                rc, data = self._run_cli(
+                    [
+                        "run",
+                        "--workspace",
+                        str(self.workspace),
+                        "--transcript",
+                        str(transcript),
+                        "--project-lib",
+                        str(proj_lib),
+                        "--global-lib",
+                        str(self.root / "glob_lib_run"),
+                        "--work-dir",
+                        str(work_dir),
+                        "--mode",
+                        "parallel",
+                        "--k",
+                        "1",
+                        "--approve-quota",
+                        "--json",
+                    ]
+                )
+                mock_refl.assert_called_once()
+
+        self.assertEqual(rc, 0)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["domain"], "test")
+        self.assertIn("selection", data)
+        self.assertEqual(data["selection"]["chosen_label"], "agg1")
+        self.assertIsNotNone(data.get("experience_dir"))
+        self.assertTrue((Path(data["experience_dir"]) / "EXPERIENCE.md").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

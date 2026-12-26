@@ -133,9 +133,24 @@ def sanitize_user_input(text: str) -> str:
 def identify_candidate_levers(workspace: Path) -> dict[str, Any]:
     """Identify existing and potential harness levers in target workspace."""
     workspace = Path(workspace)
-    agents_md = workspace / "AGENTS.md"
+    root_agents = workspace / "AGENTS.md"
+    dot_agents = workspace / ".agents" / "AGENTS.md"
+    if root_agents.is_file() or not dot_agents.is_file():
+        agents_md = root_agents
+        agents_rel = "AGENTS.md"
+    else:
+        agents_md = dot_agents
+        agents_rel = ".agents/AGENTS.md"
+
     rules_dir = workspace / ".agents" / "rules"
-    hooks_file = workspace / "hooks.json"
+    dot_hooks = workspace / ".agents" / "hooks.json"
+    root_hooks = workspace / "hooks.json"
+    if dot_hooks.is_file() or not root_hooks.is_file():
+        hooks_file = dot_hooks if dot_hooks.is_file() else root_hooks
+        hooks_rel = ".agents/hooks.json" if dot_hooks.is_file() else "hooks.json"
+    else:
+        hooks_file = root_hooks
+        hooks_rel = "hooks.json"
     skills_dir = workspace / ".agents" / "skills"
     plugins_dir = workspace / "plugins"
 
@@ -161,7 +176,7 @@ def identify_candidate_levers(workspace: Path) -> dict[str, Any]:
 
     return {
         "always_on": {
-            "file": "AGENTS.md",
+            "file": agents_rel,
             "path": str(agents_md),
             "exists": agents_md.is_file(),
             "size": agents_md.stat().st_size if agents_md.is_file() else 0,
@@ -174,7 +189,7 @@ def identify_candidate_levers(workspace: Path) -> dict[str, Any]:
             "files": rules_files,
         },
         "hooks": {
-            "file": "hooks.json",
+            "file": hooks_rel,
             "path": str(hooks_file),
             "exists": hooks_file.is_file(),
             "valid_json": hooks_valid,

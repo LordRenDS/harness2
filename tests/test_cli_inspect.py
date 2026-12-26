@@ -301,6 +301,31 @@ class CliInspectTests(unittest.TestCase):
             self.assertTrue(levers["skills"]["exists"])
             self.assertIn("helper", levers["skills"]["skills"])
 
+    def test_candidate_levers_fallback_to_dot_agents_files(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir) / "workspace"
+            dot_agents = ws / ".agents"
+            dot_agents.mkdir(parents=True)
+            (dot_agents / "AGENTS.md").write_text("# Dot agents\n", encoding="utf-8")
+            (dot_agents / "hooks.json").write_text(
+                json.dumps({"g": {"PreInvocation": [{"command": "echo hi"}]}}),
+                encoding="utf-8",
+            )
+            transcript_path = Path(tmpdir) / "transcript.jsonl"
+            self._create_mock_transcript(
+                transcript_path,
+                include_tool_error=False,
+                include_user_correction=False,
+            )
+
+            result = inspect_session(workspace=ws, transcript=transcript_path)
+            levers = result["candidate_levers"]
+            self.assertTrue(levers["always_on"]["exists"])
+            self.assertEqual(levers["always_on"]["file"], ".agents/AGENTS.md")
+            self.assertTrue(levers["hooks"]["exists"])
+            self.assertTrue(levers["hooks"]["valid_json"])
+            self.assertEqual(levers["hooks"]["file"], ".agents/hooks.json")
+
     def test_session_discovery_from_brain_dir(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             ws = Path(tmpdir) / "target_workspace"

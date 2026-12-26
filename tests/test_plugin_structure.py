@@ -59,23 +59,48 @@ class TestPluginStructure(unittest.TestCase):
         self.repo_root = Path(__file__).resolve().parent.parent
         self.plugin_dir = self.repo_root / "plugins" / "harness-optimizer"
         self.plugin_json = self.plugin_dir / "plugin.json"
+        self.readme_file = self.plugin_dir / "README.md"
+        self.launcher_file = self.plugin_dir / "skills" / "harness-tune" / "scripts" / "run_harness2.py"
+        self.agents_dir = self.plugin_dir / "agents"
         self.skill_file = self.plugin_dir / "skills" / "harness-tune" / "SKILL.md"
         self.agents_rule_file = self.plugin_dir / "rules" / "AGENTS.md"
         self.rule_file = self.plugin_dir / "rules" / "tune-triggers.md"
 
     def test_plugin_json_structure(self):
-        """Test that plugin.json exists, is valid JSON, and adheres to v0.2.0 manifest specs."""
+        """Test that plugin.json exists, is valid JSON, and adheres to v0.3.0 manifest specs."""
         self.assertTrue(self.plugin_json.is_file(), f"plugin.json missing at {self.plugin_json}")
 
         with open(self.plugin_json, "r", encoding="utf-8") as f:
             data = json.load(f)
 
         self.assertEqual(data.get("name"), "harness-optimizer")
-        self.assertEqual(data.get("version"), "0.2.0")
+        self.assertEqual(data.get("version"), "0.3.0")
         self.assertIn("description", data)
         self.assertTrue(len(data["description"]) > 20)
         self.assertIn("INV", data["description"])
         self.assertIn("DOM", data["description"])
+        self.assertIn("author", data)
+        self.assertIn("repository", data)
+        self.assertEqual(data.get("logo"), "assets/logo.png")
+        self.assertTrue(
+            (self.plugin_dir / data["logo"]).is_file(),
+            f"Plugin logo missing at {self.plugin_dir / data['logo']}",
+        )
+
+        allowed_top_level = {
+            "name",
+            "displayName",
+            "version",
+            "description",
+            "logo",
+            "suggestedPrompts",
+            "author",
+            "homepage",
+            "repository",
+            "disabled",
+        }
+        unknown_keys = set(data.keys()) - allowed_top_level
+        self.assertEqual(unknown_keys, set(), f"Unknown top-level keys in plugin.json: {unknown_keys}")
 
         if "suggestedPrompts" in data:
             self.assertIsInstance(data["suggestedPrompts"], list)
@@ -83,6 +108,58 @@ class TestPluginStructure(unittest.TestCase):
             for prompt in data["suggestedPrompts"]:
                 self.assertIsInstance(prompt, str)
                 self.assertTrue(len(prompt.strip()) > 0)
+
+    def test_plugin_readme_and_uv_docs(self):
+        """Test that plugin README.md exists and documents uv installation."""
+        self.assertTrue(self.readme_file.is_file(), f"README.md missing at {self.readme_file}")
+        content = self.readme_file.read_text(encoding="utf-8")
+        self.assertIn("uv", content.lower())
+        self.assertIn("plugins.json", content)
+
+    def test_portable_launcher_runs_outside_repo(self):
+        """Test that run_harness2.py compiles and runs tune/inspect --help from an external cwd."""
+        import subprocess
+        import sys
+        import tempfile
+
+        self.assertTrue(self.launcher_file.is_file(), f"Launcher missing at {self.launcher_file}")
+        src = self.launcher_file.read_text(encoding="utf-8")
+        compile(src, str(self.launcher_file), "exec")
+
+        with tempfile.TemporaryDirectory() as ext_cwd:
+            for subcmd in ("tune", "inspect"):
+                proc = subprocess.run(
+                    [sys.executable, str(self.launcher_file), subcmd, "--help"],
+                    cwd=ext_cwd,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"Launcher {subcmd} --help failed: stdout={proc.stdout!r} stderr={proc.stderr!r}",
+                )
+                self.assertIn(f"harness2-{subcmd}", proc.stdout)
+
+    def test_plugin_native_subagents_structure(self):
+        """Test that all 4 native Harness2 subagents exist with valid frontmatter."""
+        expected_agents = (
+            "harness-inv-proposer",
+            "harness-dom-proposer",
+            "harness-composer",
+            "harness-reflector",
+        )
+        for agent_name in expected_agents:
+            a_path = self.agents_dir / f"{agent_name}.md"
+            self.assertTrue(a_path.is_file(), f"Missing plugin subagent {a_path}")
+            raw = a_path.read_text(encoding="utf-8")
+            self.assertLess(len(raw.encode("utf-8")), 24000, f"{a_path.name} exceeds 24KB limit")
+            fm, body = parse_frontmatter(raw)
+            self.assertEqual(fm.get("name"), agent_name)
+            self.assertIn("description", fm)
+            self.assertTrue(len(fm["description"]) > 10)
+            self.assertTrue(len(body.strip()) > 30)
 
     def test_plugin_agents_rule_structure(self):
         """Test that rules/AGENTS.md exists alongside rules/tune-triggers.md and respects caps."""
@@ -134,8 +211,23 @@ class TestPluginStructure(unittest.TestCase):
         # Harness2 core artifacts
         self.assertIn("MISSION_INV.md", body)
         self.assertIn("MISSION_DOM.md", body)
+        self.assertIn("MISSION_AGGREGATE.md", body)
+        self.assertIn("MISSION_EXPERIENCE.md", body)
         self.assertIn("EXPERIENCE.md", body)
         self.assertIn("INDEX.md", body)
+        self.assertIn("run_harness2.py", body)
+        self.assertIn("harness2-tune select", body)
+        self.assertIn("harness2-tune record", body)
+        self.assertIn("--prepare-only", body)
+        self.assertIn("--mode sequential", body)
+        for agent_name in (
+            "harness-inv-proposer",
+            "harness-dom-proposer",
+            "harness-composer",
+            "harness-reflector",
+        ):
+            self.assertIn(agent_name, body)
+        self.assertIn("deliverables/base1.md", body)
 
         # All 6 Antigravity ecosystem surfaces + scripts
         for surface_token in (
@@ -242,9 +334,10 @@ class TestPluginStructure(unittest.TestCase):
                 HT.is_allowed(ANTIGRAVITY_SURFACE, rel),
                 f"Plugin file '{rel}' is not allowed on ANTIGRAVITY_SURFACE",
             )
-            tree[rel] = p.read_text(encoding="utf-8")
+            tree[rel] = p.read_text(encoding="utf-8", errors="replace")
 
         census = HT.validate(ANTIGRAVITY_SURFACE, tree)
+        self.assertEqual(census["sub_agents"], 4)
         self.assertEqual(census["plugins"], len(plugin_files))
 
 

@@ -71,15 +71,11 @@ ANTIGRAVITY_SURFACE = SurfaceSpec(
     hooks_file="hooks.json",
     hook_events=frozenset(
         {
+            "SessionStart",
             "PreToolUse",
             "PostToolUse",
-            "PermissionRequest",
             "PreInvocation",
             "PostInvocation",
-            "SessionStart",
-            "SubagentStart",
-            "SubagentStop",
-            "UserPromptSubmit",
             "Stop",
         }
     ),
@@ -639,6 +635,147 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     return metadata, body
 
 
+def _resolve_manifest_path(raw_path: str, base_dir: Path, workspace: Path) -> Path:
+    s = str(raw_path).strip()
+    if s.startswith("~"):
+        return Path(s).expanduser()
+    p = Path(s)
+    if p.is_absolute():
+        return p
+    cand = base_dir / p
+    if cand.exists():
+        return cand
+    return workspace / p
+
+
+def _matches_filter_list(name: str, path_str: str, items: list[str]) -> bool:
+    norm_path = path_str.replace("\\", "/")
+    for item in items:
+        s = str(item).strip()
+        if not s:
+            continue
+        if "/" in s or "\\" in s:
+            norm_item = s.replace("\\", "/")
+            if norm_path.endswith(norm_item):
+                return True
+        elif name == s:
+            return True
+    return False
+
+
+def _resolve_plugin_dirs(
+    workspace: Path,
+    gemini_config_dir: Path,
+) -> list[tuple[str, Path]]:
+    """Resolve all plugin directories across default folders and plugins.json manifests."""
+    seen_paths: set[str] = set()
+    resolved: list[tuple[str, Path]] = []
+
+    def _add_plugin(p_dir: Path) -> None:
+        if not p_dir.is_dir():
+            return
+        try:
+            key = str(p_dir.resolve()).lower()
+        except OSError:
+            key = str(p_dir).lower()
+        if key in seen_paths:
+            return
+        seen_paths.add(key)
+        resolved.append((p_dir.name, p_dir))
+
+    def _scan_dir(
+        d: Path,
+        include_only: list[str] | None = None,
+        exclude: list[str] | None = None,
+    ) -> None:
+        if not d.is_dir():
+            return
+        # Direct plugin directory (contains plugin.json directly)
+        if (d / "plugin.json").is_file():
+            if include_only and not _matches_filter_list(d.name, str(d), include_only):
+                return
+            if exclude and _matches_filter_list(d.name, str(d), exclude):
+                return
+            _add_plugin(d)
+            return
+        # Otherwise scan one level deep
+        for child in sorted(d.iterdir()):
+            if not child.is_dir():
+                continue
+            if include_only and not _matches_filter_list(child.name, str(child), include_only):
+                continue
+            if exclude and _matches_filter_list(child.name, str(child), exclude):
+                continue
+            _add_plugin(child)
+
+    visited_manifests: set[str] = set()
+
+    def _process_manifest(manifest_path: Path) -> None:
+        if not manifest_path.is_file():
+            return
+        try:
+            m_key = str(manifest_path.resolve()).lower()
+        except OSError:
+            m_key = str(manifest_path).lower()
+        if m_key in visited_manifests:
+            return
+        visited_manifests.add(m_key)
+        raw = _read_file_safe(manifest_path)
+        if not raw:
+            return
+        try:
+            data = json.loads(raw)
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+        base_dir = manifest_path.parent
+        for inh in data.get("inherits", []) or []:
+            if isinstance(inh, dict) and isinstance(inh.get("path"), str) and inh["path"].strip():
+                _process_manifest(_resolve_manifest_path(inh["path"], base_dir, workspace))
+        for ent in data.get("entries", []) or []:
+            if isinstance(ent, dict) and isinstance(ent.get("path"), str) and ent["path"].strip():
+                target = _resolve_manifest_path(ent["path"], base_dir, workspace)
+                inc = ent.get("include_only") if isinstance(ent.get("include_only"), list) else None
+                exc = ent.get("exclude") if isinstance(ent.get("exclude"), list) else None
+                _scan_dir(target, include_only=inc, exclude=exc)
+
+    _scan_dir(gemini_config_dir / "plugins")
+    _scan_dir(workspace / ".agents" / "plugins")
+    _process_manifest(workspace / ".agents" / "plugins.json")
+    _process_manifest(gemini_config_dir / "plugins.json")
+
+    return resolved
+
+
+def _parse_mcp_config_servers(mcp_file: Path, scope: str) -> list[dict[str, Any]]:
+    raw = _read_file_safe(mcp_file)
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return []
+    if not isinstance(data, dict):
+        return []
+    mcp_servers = data.get("mcpServers")
+    if not isinstance(mcp_servers, dict):
+        return []
+    out: list[dict[str, Any]] = []
+    for s_name, spec in sorted(mcp_servers.items()):
+        if not isinstance(spec, dict):
+            continue
+        out.append({
+            "name": s_name,
+            "path": str(mcp_file),
+            "scope": scope,
+            "config": spec,
+            "tools": [],
+            "instructions": None,
+        })
+    return out
+
+
 def discover_full_harness(
     workspace: Path | str,
     gemini_config_dir: Path | str | None = None,
@@ -647,14 +784,14 @@ def discover_full_harness(
     """Comprehensively catalog all 8 components (c1..c8) across workspace and global Antigravity.
 
     Cataloged components:
-    - c1_prompt: workspace AGENTS.md, GEMINI.md, and global AGENTS.md (if exists)
-    - c2_guardrails: modular rules in workspace and plugin rules with frontmatter
-    - c3_memory: LongTermMEMORY.md and memory configurations
-    - c4_tools: MCP server directories and tool schema definitions
-    - c5_subagents: subagent definitions in workspace .agents/agents
+    - c1_prompt: workspace AGENTS.md, GEMINI.md, .agents/AGENTS.md, .agents/GEMINI.md, and global AGENTS.md
+    - c2_guardrails: modular rules in workspace and resolved plugin rules with frontmatter
+    - c3_memory: LongTermMEMORY.md, .agents/LongTermMEMORY.md, and memory configurations
+    - c4_tools: MCP server directories, tool schemas, and mcp_config.json servers
+    - c5_subagents: subagent definitions in workspace, global config, and resolved plugins
     - c6_skills: catalog of workspace, plugin, global, and builtin skills
     - c7_scripts: deterministic helpers in workspace scripts/ and skill scripts/
-    - c8_plugins_hooks: hooks.json, workspace plugins, and installed plugin manifests
+    - c8_plugins_hooks: .agents/hooks.json, hooks.json, workspace plugins, and installed/declared plugins
     """
     workspace = Path(workspace)
     if gemini_config_dir is None:
@@ -667,32 +804,35 @@ def discover_full_harness(
     else:
         gemini_app_dir = Path(gemini_app_dir)
 
+    plugin_dirs = _resolve_plugin_dirs(workspace, gemini_config_dir)
+
     # 1. c1_prompt
     ws_agents = workspace / "AGENTS.md"
     ws_gemini = workspace / "GEMINI.md"
+    ws_dot_agents = workspace / ".agents" / "AGENTS.md"
+    ws_dot_gemini = workspace / ".agents" / "GEMINI.md"
     gl_agents = gemini_config_dir / "AGENTS.md"
 
+    def _prompt_entry(p: Path) -> dict[str, Any]:
+        exists = p.is_file()
+        return {
+            "path": str(p),
+            "exists": exists,
+            "content": _read_file_safe(p),
+            "size": p.stat().st_size if exists else 0,
+        }
+
     c1_prompt: dict[str, Any] = {
-        "workspace_agents": {
-            "path": str(ws_agents),
-            "exists": ws_agents.is_file(),
-            "content": _read_file_safe(ws_agents),
-            "size": ws_agents.stat().st_size if ws_agents.is_file() else 0,
-        },
-        "workspace_gemini": {
-            "path": str(ws_gemini),
-            "exists": ws_gemini.is_file(),
-            "content": _read_file_safe(ws_gemini),
-            "size": ws_gemini.stat().st_size if ws_gemini.is_file() else 0,
-        },
+        "workspace_agents": _prompt_entry(ws_agents),
+        "workspace_gemini": _prompt_entry(ws_gemini),
+        "workspace_dot_agents": _prompt_entry(ws_dot_agents),
+        "workspace_dot_gemini": _prompt_entry(ws_dot_gemini),
     }
     if gl_agents.is_file():
-        c1_prompt["global_agents"] = {
-            "path": str(gl_agents),
-            "exists": True,
-            "content": _read_file_safe(gl_agents),
-            "size": gl_agents.stat().st_size,
-        }
+        c1_prompt["global_agents"] = _prompt_entry(gl_agents)
+    c1_prompt["all_files"] = [
+        v for v in c1_prompt.values() if isinstance(v, dict) and v.get("exists")
+    ]
 
     # 2. c2_guardrails
     ws_rules: list[dict[str, Any]] = []
@@ -716,29 +856,25 @@ def discover_full_harness(
                 "body": body,
             })
 
-    plugins_dir = gemini_config_dir / "plugins"
-    if plugins_dir.is_dir():
-        for p_dir in sorted(plugins_dir.iterdir()):
-            if not p_dir.is_dir():
-                continue
-            p_rules_dir = p_dir / "rules"
-            if p_rules_dir.is_dir():
-                for rf in sorted(p_rules_dir.glob("*.md")):
-                    if not rf.is_file():
-                        continue
-                    raw = _read_file_safe(rf) or ""
-                    fm, body = _parse_frontmatter(raw)
-                    plugin_rules.append({
-                        "name": rf.stem,
-                        "path": str(rf),
-                        "scope": f"plugin:{p_dir.name}",
-                        "plugin": p_dir.name,
-                        "trigger": fm.get("trigger"),
-                        "description": fm.get("description", ""),
-                        "frontmatter": fm,
-                        "content": raw,
-                        "body": body,
-                    })
+    for p_name, p_dir in plugin_dirs:
+        p_rules_dir = p_dir / "rules"
+        if p_rules_dir.is_dir():
+            for rf in sorted(p_rules_dir.glob("*.md")):
+                if not rf.is_file():
+                    continue
+                raw = _read_file_safe(rf) or ""
+                fm, body = _parse_frontmatter(raw)
+                plugin_rules.append({
+                    "name": rf.stem,
+                    "path": str(rf),
+                    "scope": f"plugin:{p_name}",
+                    "plugin": p_name,
+                    "trigger": fm.get("trigger"),
+                    "description": fm.get("description", ""),
+                    "frontmatter": fm,
+                    "content": raw,
+                    "body": body,
+                })
 
     c2_guardrails = {
         "workspace_rules": ws_rules,
@@ -748,8 +884,13 @@ def discover_full_harness(
 
     # 3. c3_memory
     lt_mem = workspace / "LongTermMEMORY.md"
-    mem_exists = lt_mem.is_file()
-    mem_content = _read_file_safe(lt_mem) if mem_exists else None
+    dot_lt_mem = workspace / ".agents" / "LongTermMEMORY.md"
+    dot_mem_exists = dot_lt_mem.is_file()
+    dot_mem_content = _read_file_safe(dot_lt_mem) if dot_mem_exists else None
+
+    active_mem_path = lt_mem if lt_mem.is_file() else (dot_lt_mem if dot_mem_exists else lt_mem)
+    mem_exists = active_mem_path.is_file()
+    mem_content = _read_file_safe(active_mem_path) if mem_exists else None
 
     memory_configs: list[dict[str, Any]] = []
     for cand in [
@@ -771,19 +912,25 @@ def discover_full_harness(
             })
 
     c3_memory = {
-        "path": str(lt_mem),
+        "path": str(active_mem_path),
         "exists": mem_exists,
         "content": mem_content,
         "long_term_memory": {
-            "path": str(lt_mem),
+            "path": str(active_mem_path),
             "exists": mem_exists,
             "content": mem_content,
+        },
+        "dot_long_term_memory": {
+            "path": str(dot_lt_mem),
+            "exists": dot_mem_exists,
+            "content": dot_mem_content,
         },
         "memory_configs": memory_configs,
     }
 
     # 4. c4_tools
     servers: list[dict[str, Any]] = []
+    configured_servers: list[dict[str, Any]] = []
     all_tools: list[dict[str, Any]] = []
 
     mcp_dir = gemini_app_dir / "mcp"
@@ -830,40 +977,93 @@ def discover_full_harness(
                 "instructions": instructions_text,
             })
 
+    mcp_cfg_sources: list[tuple[str, Path]] = [
+        ("workspace", workspace / "mcp_config.json"),
+        ("workspace", workspace / ".agents" / "mcp_config.json"),
+        ("global", gemini_config_dir / "mcp_config.json"),
+    ]
+    for p_name, p_dir in plugin_dirs:
+        mcp_cfg_sources.append((f"plugin:{p_name}", p_dir / "mcp_config.json"))
+
+    seen_mcp_files: set[str] = set()
+    for scope, mcp_file in mcp_cfg_sources:
+        if not mcp_file.is_file():
+            continue
+        try:
+            mk = str(mcp_file.resolve()).lower()
+        except OSError:
+            mk = str(mcp_file).lower()
+        if mk in seen_mcp_files:
+            continue
+        seen_mcp_files.add(mk)
+        for entry in _parse_mcp_config_servers(mcp_file, scope):
+            configured_servers.append(entry)
+            servers.append(entry)
+
     c4_tools = {
         "servers": servers,
+        "configured_servers": configured_servers,
         "tools": all_tools,
     }
 
     # 5. c5_subagents
     subagents: list[dict[str, Any]] = []
-    agents_dir = workspace / ".agents" / "agents"
-    if agents_dir.is_dir():
-        for f in sorted(agents_dir.glob("*.md")):
+    seen_agent_paths: set[str] = set()
+
+    def _scan_agents_dir(d: Path, scope: str, plugin_name: str | None = None) -> None:
+        if not d.is_dir():
+            return
+        for f in sorted(d.glob("*.md")):
             if not f.is_file():
                 continue
+            try:
+                ak = str(f.resolve()).lower()
+            except OSError:
+                ak = str(f).lower()
+            if ak in seen_agent_paths:
+                continue
+            seen_agent_paths.add(ak)
             content = _read_file_safe(f) or ""
             fm, body = _parse_frontmatter(content)
-            subagents.append({
+            item: dict[str, Any] = {
                 "name": fm.get("name") or f.stem,
                 "path": str(f),
+                "scope": scope,
                 "description": fm.get("description", ""),
                 "frontmatter": fm,
                 "content": content,
                 "body": body,
-            })
+            }
+            if plugin_name:
+                item["plugin"] = plugin_name
+            subagents.append(item)
+
+    agents_dir = workspace / ".agents" / "agents"
+    _scan_agents_dir(agents_dir, "workspace")
+    _scan_agents_dir(gemini_config_dir / "agents", "global")
+    for p_name, p_dir in plugin_dirs:
+        _scan_agents_dir(p_dir / "agents", f"plugin:{p_name}", plugin_name=p_name)
 
     c5_subagents = {
         "dir": str(agents_dir),
-        "exists": agents_dir.is_dir(),
+        "exists": agents_dir.is_dir() or bool(subagents),
         "subagents": subagents,
         "agents": subagents,
     }
 
     # 6. c6_skills
+    seen_skill_paths: set[str] = set()
+
     def _catalog_skill(skill_md: Path, scope: str) -> dict[str, Any] | None:
         if not skill_md.is_file():
             return None
+        try:
+            sk_key = str(skill_md.resolve()).lower()
+        except OSError:
+            sk_key = str(skill_md).lower()
+        if sk_key in seen_skill_paths:
+            return None
+        seen_skill_paths.add(sk_key)
         content = _read_file_safe(skill_md) or ""
         fm, body = _parse_frontmatter(content)
         name = fm.get("name") or skill_md.parent.name
@@ -889,17 +1089,15 @@ def discover_full_harness(
                 if sk:
                     skills.append(sk)
 
-    # 2. plugins: gemini_config_dir / plugins / * / skills / * / SKILL.md
-    if plugins_dir.is_dir():
-        for p_dir in sorted(plugins_dir.iterdir()):
-            if p_dir.is_dir():
-                p_skills_dir = p_dir / "skills"
-                if p_skills_dir.is_dir():
-                    for d in sorted(p_skills_dir.iterdir()):
-                        if d.is_dir():
-                            sk = _catalog_skill(d / "SKILL.md", f"plugin:{p_dir.name}")
-                            if sk:
-                                skills.append(sk)
+    # 2. plugins: resolved plugin dirs (default plugins/ + plugins.json)
+    for p_name, p_dir in plugin_dirs:
+        p_skills_dir = p_dir / "skills"
+        if p_skills_dir.is_dir():
+            for d in sorted(p_skills_dir.iterdir()):
+                if d.is_dir():
+                    sk = _catalog_skill(d / "SKILL.md", f"plugin:{p_name}")
+                    if sk:
+                        skills.append(sk)
 
     # 3. global: gemini_config_dir / skills / * / SKILL.md
     gl_skills_dir = gemini_config_dir / "skills"
@@ -982,19 +1180,30 @@ def discover_full_harness(
     }
 
     # 8. c8_plugins_hooks
-    hooks_file = workspace / "hooks.json"
-    hooks_exists = hooks_file.is_file()
-    hooks_content = _read_file_safe(hooks_file) if hooks_exists else None
-    hooks_valid = False
-    hooks_data = None
-    if hooks_content:
-        try:
-            parsed = json.loads(hooks_content)
-            if isinstance(parsed, dict):
-                hooks_data = parsed
-                hooks_valid = True
-        except Exception:
-            pass
+    def _hooks_entry(hf: Path) -> dict[str, Any]:
+        exists = hf.is_file()
+        content = _read_file_safe(hf) if exists else None
+        valid = False
+        data = None
+        if content:
+            try:
+                parsed = json.loads(content)
+                if isinstance(parsed, dict):
+                    data = parsed
+                    valid = True
+            except Exception:
+                pass
+        return {
+            "path": str(hf),
+            "exists": exists,
+            "valid_json": valid,
+            "content": content,
+            "data": data,
+        }
+
+    dot_hooks_info = _hooks_entry(workspace / ".agents" / "hooks.json")
+    root_hooks_info = _hooks_entry(workspace / "hooks.json")
+    active_hooks_info = dot_hooks_info if dot_hooks_info["exists"] else root_hooks_info
 
     ws_plugins_dir = workspace / "plugins"
     ws_plugins_entries = []
@@ -1002,42 +1211,35 @@ def discover_full_harness(
         ws_plugins_entries = [e.name for e in sorted(ws_plugins_dir.iterdir())]
 
     installed_plugins: list[dict[str, Any]] = []
-    if plugins_dir.is_dir():
-        for p_dir in sorted(plugins_dir.iterdir()):
-            if not p_dir.is_dir():
-                continue
-            p_manifest = p_dir / "plugin.json"
-            p_name = p_dir.name
-            p_version = None
-            p_desc = ""
-            p_data = None
-            if p_manifest.is_file():
-                raw_p = _read_file_safe(p_manifest)
-                if raw_p:
-                    try:
-                        p_data = json.loads(raw_p)
-                        if isinstance(p_data, dict):
-                            p_name = p_data.get("name") or p_name
-                            p_version = p_data.get("version")
-                            p_desc = p_data.get("description", "")
-                    except Exception:
-                        pass
-            installed_plugins.append({
-                "name": p_name,
-                "version": p_version,
-                "description": p_desc,
-                "path": str(p_dir),
-                "manifest": p_data,
-            })
+    for p_dir_name, p_dir in plugin_dirs:
+        p_manifest = p_dir / "plugin.json"
+        p_name = p_dir_name
+        p_version = None
+        p_desc = ""
+        p_data = None
+        if p_manifest.is_file():
+            raw_p = _read_file_safe(p_manifest)
+            if raw_p:
+                try:
+                    p_data = json.loads(raw_p)
+                    if isinstance(p_data, dict):
+                        p_name = p_data.get("name") or p_name
+                        p_version = p_data.get("version")
+                        p_desc = p_data.get("description", "")
+                except Exception:
+                    pass
+        installed_plugins.append({
+            "name": p_name,
+            "version": p_version,
+            "description": p_desc,
+            "path": str(p_dir),
+            "manifest": p_data,
+        })
 
     c8_plugins_hooks = {
-        "hooks": {
-            "path": str(hooks_file),
-            "exists": hooks_exists,
-            "valid_json": hooks_valid,
-            "content": hooks_content,
-            "data": hooks_data,
-        },
+        "hooks": active_hooks_info,
+        "dot_agents_hooks": dot_hooks_info,
+        "root_hooks": root_hooks_info,
         "workspace_plugins": {
             "path": str(ws_plugins_dir),
             "exists": ws_plugins_dir.is_dir(),
@@ -1446,133 +1648,211 @@ class AntigravitySubstrate:
         out: list[Path] = []
         for rid in run_ids:
             run_dir = base / rid
+            run_dir.mkdir(parents=True, exist_ok=True)
             worktree_ok = False
+            wt_parent: Path | None = None
+            exec_dir = run_dir
+
             if self._workspace_root is not None and self._workspace_root.is_dir():
-                run_dir.parent.mkdir(parents=True, exist_ok=True)
                 if (self._workspace_root / ".git").exists():
+                    wt_parent = Path(tempfile.mkdtemp(prefix=f"agy-wt-{rid}-"))
+                    wt_path = wt_parent / "wt"
                     try:
                         wt_proc = subprocess.run(
-                            ["git", "worktree", "add", "--detach", str(run_dir)],
+                            ["git", "worktree", "add", "--detach", str(wt_path)],
                             cwd=str(self._workspace_root),
                             capture_output=True,
                             text=True,
                             timeout=60,
                         )
-                        if wt_proc.returncode == 0 and run_dir.is_dir():
+                        if wt_proc.returncode == 0 and wt_path.is_dir():
                             worktree_ok = True
+                            exec_dir = wt_path
                     except Exception:
                         worktree_ok = False
                 if not worktree_ok:
-                    run_dir.mkdir(parents=True, exist_ok=True)
+                    if wt_parent is not None:
+                        shutil.rmtree(wt_parent, ignore_errors=True)
+                        wt_parent = None
                     shutil.copytree(
                         self._workspace_root,
                         run_dir,
                         dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns(".git", ".superpowers", "__pycache__"),
                     )
-            else:
-                run_dir.mkdir(parents=True, exist_ok=True)
 
-            run_dir.mkdir(parents=True, exist_ok=True)
-            if install.staging_dir.is_dir():
-                shutil.copytree(install.staging_dir, run_dir, dirs_exist_ok=True)
+            try:
+                exec_dir.mkdir(parents=True, exist_ok=True)
+                if install.staging_dir.is_dir():
+                    shutil.copytree(install.staging_dir, exec_dir, dirs_exist_ok=True)
 
-            if should_run_agy:
-                agy_bin = find_agy_bin() or "agy"
-                task_prompt = install.extras.get("task_prompt") or f"Execute task {task_ref}"
-                effort = install.extras.get("effort") or self._effort or "medium"
-                cmd = [
-                    agy_bin,
-                    "-p",
-                    task_prompt,
-                    "--dangerously-skip-permissions",
-                    "--mode",
-                    "auto",
-                    "--output-format",
-                    "stream-json",
-                    "--effort",
-                    effort,
-                    "--print-timeout",
-                    f"{int(timeout)}s",
-                ]
-                try:
-                    proc = subprocess.run(
-                        cmd,
-                        cwd=str(run_dir),
-                        env=self.run_env(),
-                        capture_output=True,
-                        text=True,
-                        timeout=timeout,
-                        errors="replace",
-                    )
-                    raw_out = proc.stdout or ""
-                    steps = parse_agy_stream_output(raw_out, prompt=task_prompt)
-                    if proc.returncode != 0 and not any(s.get("status") == "ERROR" for s in steps):
-                        err_text = (proc.stderr or "").strip()
-                        if not err_text:
-                            if proc.returncode in (-9, 137):
-                                err_text = f"Process was killed with SIGKILL ({proc.returncode})"
-                            elif proc.returncode == 124:
-                                err_text = "Process was stopped at timeout (exit 124)"
-                            elif proc.returncode < 0:
-                                err_text = f"Process was killed by signal {-proc.returncode}"
-                            else:
-                                err_text = f"Process exited with status {proc.returncode}"
-                        steps.append({
-                            "step_index": len(steps),
-                            "type": "PLANNER_RESPONSE",
-                            "status": "ERROR",
-                            "error": err_text,
-                        })
-                except subprocess.TimeoutExpired as exc:
-                    partial = (
-                        exc.stdout.decode("utf-8", errors="replace")
-                        if isinstance(exc.stdout, bytes)
-                        else (exc.stdout or "")
-                    )
-                    steps = parse_agy_stream_output(partial, prompt=task_prompt)
-                    steps.append({
-                        "step_index": len(steps),
-                        "type": "PLANNER_RESPONSE",
-                        "status": "ERROR",
-                        "error": f"TimeoutExpired after {timeout}s",
-                    })
+                if should_run_agy:
+                    agy_bin = find_agy_bin() or "agy"
+                    task_prompt = install.extras.get("task_prompt") or f"Execute task {task_ref}"
+                    effort = install.extras.get("effort") or self._effort or "medium"
+                    if len(task_prompt) > 8000:
+                        (exec_dir / ".harness2_task_prompt.md").write_text(
+                            task_prompt, encoding="utf-8"
+                        )
+                        cli_prompt = (
+                            "Read .harness2_task_prompt.md first and execute every requirement in it."
+                        )
+                    else:
+                        cli_prompt = task_prompt
 
-                (run_dir / "transcript.jsonl").write_text(
-                    "\n".join(json.dumps(s, ensure_ascii=False) for s in steps)
-                    + ("\n" if steps else ""),
-                    encoding="utf-8",
-                )
-
-                test_cmd = install.extras.get("test_cmd", "").strip()
-                if test_cmd:
+                    cmd = [
+                        agy_bin,
+                        "-p",
+                        cli_prompt,
+                        "--dangerously-skip-permissions",
+                        "--mode",
+                        "auto",
+                        "--output-format",
+                        "stream-json",
+                        "--effort",
+                        effort,
+                        "--print-timeout",
+                        f"{int(timeout)}s",
+                    ]
                     try:
-                        t_proc = subprocess.run(
-                            test_cmd,
-                            shell=True,
-                            cwd=str(run_dir),
+                        proc = subprocess.run(
+                            cmd,
+                            cwd=str(exec_dir),
                             env=self.run_env(),
                             capture_output=True,
                             text=True,
                             timeout=timeout,
+                            errors="replace",
                         )
-                        test_res = {
-                            "returncode": t_proc.returncode,
-                            "stdout": t_proc.stdout or "",
-                            "stderr": t_proc.stderr or "",
-                            "ok": t_proc.returncode == 0,
-                        }
-                    except subprocess.TimeoutExpired:
-                        test_res = {
-                            "returncode": -1,
-                            "stdout": "",
-                            "stderr": f"test_cmd timed out after {timeout}s",
-                            "ok": False,
-                        }
-                    (run_dir / "test_result.json").write_text(
-                        json.dumps(test_res, indent=2, ensure_ascii=False),
+                        raw_out = proc.stdout or ""
+                        steps = parse_agy_stream_output(raw_out, prompt=task_prompt)
+                        if proc.returncode != 0 and not any(
+                            s.get("status") == "ERROR" for s in steps
+                        ):
+                            err_text = (proc.stderr or "").strip()
+                            if not err_text:
+                                if proc.returncode in (-9, 137):
+                                    err_text = f"Process was killed with SIGKILL ({proc.returncode})"
+                                elif proc.returncode == 124:
+                                    err_text = "Process was stopped at timeout (exit 124)"
+                                elif proc.returncode < 0:
+                                    err_text = f"Process was killed by signal {-proc.returncode}"
+                                else:
+                                    err_text = f"Process exited with status {proc.returncode}"
+                            steps.append({
+                                "step_index": len(steps),
+                                "type": "PLANNER_RESPONSE",
+                                "status": "ERROR",
+                                "error": err_text,
+                            })
+                    except subprocess.TimeoutExpired as exc:
+                        partial = (
+                            exc.stdout.decode("utf-8", errors="replace")
+                            if isinstance(exc.stdout, bytes)
+                            else (exc.stdout or "")
+                        )
+                        steps = parse_agy_stream_output(partial, prompt=task_prompt)
+                        steps.append({
+                            "step_index": len(steps),
+                            "type": "PLANNER_RESPONSE",
+                            "status": "ERROR",
+                            "error": f"TimeoutExpired after {timeout}s",
+                        })
+
+                    (exec_dir / "transcript.jsonl").write_text(
+                        "\n".join(json.dumps(s, ensure_ascii=False) for s in steps)
+                        + ("\n" if steps else ""),
                         encoding="utf-8",
                     )
+
+                    test_cmd = install.extras.get("test_cmd", "").strip()
+                    if test_cmd:
+                        try:
+                            t_proc = subprocess.run(
+                                test_cmd,
+                                shell=True,
+                                cwd=str(exec_dir),
+                                env=self.run_env(),
+                                capture_output=True,
+                                text=True,
+                                timeout=timeout,
+                            )
+                            test_res = {
+                                "returncode": t_proc.returncode,
+                                "stdout": t_proc.stdout or "",
+                                "stderr": t_proc.stderr or "",
+                                "ok": t_proc.returncode == 0,
+                            }
+                        except subprocess.TimeoutExpired:
+                            test_res = {
+                                "returncode": -1,
+                                "stdout": "",
+                                "stderr": f"test_cmd timed out after {timeout}s",
+                                "ok": False,
+                            }
+                        (exec_dir / "test_result.json").write_text(
+                            json.dumps(test_res, indent=2, ensure_ascii=False),
+                            encoding="utf-8",
+                        )
+
+                if worktree_ok:
+                    if install.staging_dir.is_dir():
+                        shutil.copytree(install.staging_dir, run_dir, dirs_exist_ok=True)
+                    for fname in (
+                        "transcript.jsonl",
+                        "test_result.json",
+                        ".harness2_task_prompt.md",
+                    ):
+                        src_f = exec_dir / fname
+                        if src_f.is_file():
+                            shutil.copy2(src_f, run_dir / fname)
+                    try:
+                        st_proc = subprocess.run(
+                            ["git", "status", "--porcelain", "-uall"],
+                            cwd=str(exec_dir),
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                        )
+                        if st_proc.returncode == 0:
+                            for line in (st_proc.stdout or "").splitlines():
+                                if len(line) < 4:
+                                    continue
+                                rel_entry = line[3:].strip()
+                                if " -> " in rel_entry:
+                                    rel_entry = rel_entry.split(" -> ", 1)[1].strip()
+                                rel_entry = rel_entry.strip('"')
+                                src_p = exec_dir / rel_entry
+                                if src_p.is_file():
+                                    dst_p = run_dir / rel_entry
+                                    dst_p.parent.mkdir(parents=True, exist_ok=True)
+                                    shutil.copy2(src_p, dst_p)
+                    except Exception:
+                        pass
+            finally:
+                if worktree_ok and self._workspace_root is not None:
+                    try:
+                        subprocess.run(
+                            ["git", "worktree", "remove", "--force", str(exec_dir)],
+                            cwd=str(self._workspace_root),
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                        )
+                    except Exception:
+                        pass
+                    try:
+                        subprocess.run(
+                            ["git", "worktree", "prune"],
+                            cwd=str(self._workspace_root),
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                        )
+                    except Exception:
+                        pass
+                if wt_parent is not None:
+                    shutil.rmtree(wt_parent, ignore_errors=True)
 
             out.append(run_dir)
         return out

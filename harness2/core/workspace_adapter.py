@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -205,6 +206,42 @@ def _extract_transcript_files_and_summary(transcript_path: Path) -> tuple[list[s
                 last_summary = c_txt
 
     return touched, last_summary
+
+
+def _workspace_git_summary(workspace: Path) -> str:
+    """Return concise Markdown with git status --short and git diff --stat if in a git repo."""
+    if not (workspace / ".git").exists():
+        return ""
+    sections: list[str] = []
+    try:
+        st = subprocess.run(
+            ["git", "status", "--short"],
+            cwd=str(workspace),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if st.returncode == 0 and st.stdout.strip():
+            sections.append("```text\n" + st.stdout.strip() + "\n```")
+    except Exception:
+        pass
+    try:
+        df = subprocess.run(
+            ["git", "diff", "--stat"],
+            cwd=str(workspace),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if df.returncode == 0 and df.stdout.strip():
+            sections.append("```text\n" + df.stdout.strip() + "\n```")
+    except Exception:
+        pass
+    if not sections:
+        return ""
+    return "## Workspace Git Status\n" + "\n\n".join(sections)
 
 
 class WorkspaceTaskAdapter:
@@ -432,6 +469,10 @@ class WorkspaceTaskAdapter:
             parts.append("## Produced Files\n" + "\n".join(f"- `{p}`" for p in touched))
         if last_summary:
             parts.append("## Deliverable Summary\n" + last_summary)
+
+        git_summary = _workspace_git_summary(self.workspace)
+        if git_summary:
+            parts.append(git_summary)
 
         if not parts:
             traj = self.trajectory(run_path, obs_trunc=10_000)

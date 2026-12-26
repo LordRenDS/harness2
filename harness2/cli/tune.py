@@ -29,9 +29,11 @@ from typing import Any
 from ..cli import inspect as _inspect_cli
 from ..core import context, prompts, recursion, selection
 from ..core import tree as HT
+from ..core.library import Library, has_experience
 from ..core.proposer import ChannelSpec, Proposer
 from ..core.spec import RunView
 from ..core.workspace_adapter import (
+    WORKSPACE_PROMPTS,
     WorkspaceTaskAdapter,
     record_workspace_experience,
     stage_merged_library,
@@ -414,10 +416,15 @@ def cmd_probe(args: argparse.Namespace) -> int:
         if base_dir.is_dir()
         else HT.read_tree(ANTIGRAVITY_SURFACE, ws_path)
     )
-    proposed_tree = HT.read_tree(ANTIGRAVITY_SURFACE, harness_dir)
+    rejected: list[str] = []
+    proposed_tree = HT.read_tree(ANTIGRAVITY_SURFACE, harness_dir, rejected=rejected)
 
     try:
         HT.validate(ANTIGRAVITY_SURFACE, proposed_tree)
+        if rejected:
+            raise ValueError(
+                f"Off-surface files present in harness directory: {', '.join(sorted(rejected))}"
+            )
     except ValueError as exc:
         payload = {
             "ok": False,
@@ -446,11 +453,12 @@ def cmd_probe(args: argparse.Namespace) -> int:
         timeout=args.timeout,
     )
 
+    probe_id = getattr(args, "run_id", None) or f"probe-{int(time.time() * 1000)}"
     exec_res = adapter.execute(
         "probe",
         proposed_tree,
-        ["probe1"],
-        label="probe1",
+        [probe_id],
+        label=probe_id,
         timeout=args.timeout,
         task_prompt=task_prompt,
         test_cmd=args.test_cmd,
@@ -489,6 +497,20 @@ def cmd_probe(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_domain(args: argparse.Namespace, out_dir: Path) -> str:
+    domain = getattr(args, "domain", None)
+    if domain:
+        return domain
+    meta_file = out_dir / "tune_meta.json"
+    if meta_file.is_file():
+        try:
+            meta = json.loads(meta_file.read_text(encoding="utf-8", errors="replace"))
+            domain = meta.get("domain")
+        except Exception:
+            pass
+    return domain or "general"
+
+
 def cmd_apply(args: argparse.Namespace) -> int:
     ws_path = Path(args.workspace).expanduser().resolve()
     out_dir, _ctx_dir, base_dir, harness_dir = _resolve_tune_dirs(args.context_dir)
@@ -498,10 +520,15 @@ def cmd_apply(args: argparse.Namespace) -> int:
         if base_dir.is_dir()
         else HT.read_tree(ANTIGRAVITY_SURFACE, ws_path)
     )
-    proposed_tree = HT.read_tree(ANTIGRAVITY_SURFACE, harness_dir)
+    rejected: list[str] = []
+    proposed_tree = HT.read_tree(ANTIGRAVITY_SURFACE, harness_dir, rejected=rejected)
 
     try:
         HT.validate(ANTIGRAVITY_SURFACE, proposed_tree)
+        if rejected:
+            raise ValueError(
+                f"Off-surface files present in harness directory: {', '.join(sorted(rejected))}"
+            )
     except ValueError as exc:
         payload = {"ok": False, "error": str(exc)}
         _emit(payload, args.json)
@@ -513,6 +540,35 @@ def cmd_apply(args: argparse.Namespace) -> int:
         target_root = ws_path
     else:
         target_root = Path(args.global_config_dir).expanduser().resolve()
+
+    warnings: list[str] = []
+    if args.scope == "global":
+        global_scripts = [
+            rel for rel in (diff["added"] + diff["modified"]) if rel.startswith("scripts/")
+        ]
+        if global_scripts:
+            warnings.append(
+                "Antigravity does not auto-load scripts/ from global config; consider placing "
+                f"them under skills/<name>/scripts/: {', '.join(global_scripts)}"
+            )
+
+    target_paths = [
+        str(target_root / _map_rel_for_scope(rel, args.scope))
+        for rel in (diff["added"] + diff["modified"])
+    ]
+    if getattr(args, "dry_run", False):
+        payload = {
+            "ok": True,
+            "dry_run": True,
+            "scope": args.scope,
+            "target_root": str(target_root),
+            "target_paths": target_paths,
+            "diff": diff,
+            "warnings": warnings,
+            "experience_dir": None,
+        }
+        _emit(payload, args.json)
+        return 0
 
     target_root.mkdir(parents=True, exist_ok=True)
 
@@ -528,17 +584,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
         if dst.is_file():
             dst.unlink()
 
-    domain = args.domain
-    if not domain:
-        meta_file = out_dir / "tune_meta.json"
-        if meta_file.is_file():
-            try:
-                meta = json.loads(meta_file.read_text(encoding="utf-8", errors="replace"))
-                domain = meta.get("domain")
-            except Exception:
-                pass
-    domain = domain or "general"
-
+    domain = _resolve_domain(args, out_dir)
     case_id = args.case_id or f"tune-{int(time.time())}"
     exp_dir: Path | None = None
     if args.cue and args.lesson and args.evidence:
@@ -568,13 +614,219 @@ def cmd_apply(args: argparse.Namespace) -> int:
 
     payload = {
         "ok": True,
+        "dry_run": False,
         "scope": args.scope,
         "target_root": str(target_root),
+        "target_paths": target_paths,
         "diff": diff,
+        "warnings": warnings,
         "experience_dir": str(exp_dir) if exp_dir else None,
     }
     _emit(payload, args.json)
     return 0
+
+
+def cmd_record(args: argparse.Namespace) -> int:
+    ws_path = Path(args.workspace).expanduser().resolve()
+    out_dir, _ctx_dir, base_dir, harness_dir = _resolve_tune_dirs(args.context_dir)
+
+    if not (args.cue.strip() and args.lesson.strip() and args.evidence.strip()):
+        payload = {
+            "ok": False,
+            "error": "record requires non-empty --cue, --lesson, and --evidence.",
+        }
+        _emit(payload, args.json)
+        return 1
+
+    base_tree = (
+        HT.read_tree(ANTIGRAVITY_SURFACE, base_dir)
+        if base_dir.is_dir()
+        else HT.read_tree(ANTIGRAVITY_SURFACE, ws_path)
+    )
+    rejected: list[str] = []
+    proposed_tree = HT.read_tree(ANTIGRAVITY_SURFACE, harness_dir, rejected=rejected)
+    try:
+        HT.validate(ANTIGRAVITY_SURFACE, proposed_tree)
+        if rejected:
+            raise ValueError(
+                f"Off-surface files present in harness directory: {', '.join(sorted(rejected))}"
+            )
+    except ValueError as exc:
+        payload = {"ok": False, "error": str(exc)}
+        _emit(payload, args.json)
+        return 1
+
+    domain = _resolve_domain(args, out_dir)
+    case_id = args.case_id or f"record-{int(time.time())}"
+    lib_root = (
+        (
+            Path(args.project_lib).expanduser().resolve()
+            if args.project_lib
+            else (ws_path / ".agents" / "library")
+        )
+        if args.scope == "project"
+        else Path(args.global_lib).expanduser().resolve()
+    )
+    exp_dir = record_workspace_experience(
+        ANTIGRAVITY_SURFACE,
+        lib_root,
+        domain,
+        case_id,
+        base_tree,
+        proposed_tree,
+        cue=args.cue.strip(),
+        lesson=args.lesson.strip(),
+        evidence=args.evidence.strip(),
+        verdict=args.verdict,
+        confidence=args.confidence,
+        why=args.why or "",
+    )
+    payload = {
+        "ok": True,
+        "scope": args.scope,
+        "domain": domain,
+        "case_id": case_id,
+        "verdict": args.verdict,
+        "experience_dir": str(exp_dir) if exp_dir else None,
+    }
+    _emit(payload, args.json)
+    return 0
+
+
+def _collect_select_candidates(
+    args: argparse.Namespace,
+    out_dir: Path,
+    adapter: WorkspaceTaskAdapter,
+) -> dict[str, RunView]:
+    candidates: dict[str, RunView] = {}
+    raw_items: list[str] = []
+    for entry in getattr(args, "candidates", None) or []:
+        raw_items.extend(part.strip() for part in str(entry).split(",") if part.strip())
+
+    if raw_items:
+        for item in raw_items:
+            if "=" in item:
+                label, p_str = item.split("=", 1)
+                label = label.strip()
+                p = Path(p_str.strip()).expanduser().resolve()
+            else:
+                p = Path(item).expanduser().resolve()
+                label = p.name
+            candidates[label] = adapter.inspect_run("probe", p, label=label)
+        return candidates
+
+    probe_root = out_dir / "probe_runs" / "probe"
+    if probe_root.is_dir():
+        for child in sorted(probe_root.iterdir()):
+            if child.is_dir():
+                candidates[child.name] = adapter.inspect_run("probe", child, label=child.name)
+    return candidates
+
+
+def cmd_select(args: argparse.Namespace) -> int:
+    ws_path = Path(args.workspace).expanduser().resolve()
+    out_dir, ctx_dir, _base_dir, _harness_dir = _resolve_tune_dirs(args.context_dir)
+    mode_tok = "agg" if args.mode in ("parallel", "agg") else "seq"
+
+    task_md = ctx_dir / "task.md"
+    task_text = (
+        task_md.read_text(encoding="utf-8", errors="replace").strip()
+        if task_md.is_file()
+        else "Execute the workspace task and verify all requirements."
+    )
+    adapter = WorkspaceTaskAdapter(
+        ws_path,
+        task_id="probe",
+        task_text=task_text,
+        runs_root=out_dir / "probe_runs",
+    )
+    candidates = _collect_select_candidates(args, out_dir, adapter)
+    if not candidates:
+        payload = {
+            "ok": False,
+            "error": "No candidate run directories found for selection.",
+        }
+        _emit(payload, args.json)
+        return 1
+
+    if args.prepare_only:
+        sel_dir = out_dir / "selection"
+        cand_dir = sel_dir / "candidates"
+        shutil.rmtree(sel_dir, ignore_errors=True)
+        cand_dir.mkdir(parents=True, exist_ok=True)
+
+        id_map = selection.assign_ids(
+            list(candidates.keys()), task_id="probe", k=int(args.k), mode=mode_tok
+        )
+        (sel_dir / "task.md").write_text(task_text, encoding="utf-8")
+        (sel_dir / "id_map.json").write_text(json.dumps(id_map, indent=2), encoding="utf-8")
+        for anon, lbl in id_map.items():
+            rv = candidates[lbl]
+            rendered = adapter.deliverable_text(rv.run_dir)
+            (cand_dir / f"{anon}.md").write_text(rendered, encoding="utf-8")
+
+        ids_str = ", ".join(sorted(id_map))
+        mission_body = "\n\n".join(
+            [
+                prompts.select(WORKSPACE_PROMPTS, len(id_map), pool_kind="mixed"),
+                "# YOUR EVIDENCE\n\n"
+                "context/task.md                 the instructions\n"
+                f"context/candidates/<id>.md      one file per candidate: {ids_str}\n\n"
+                f"Choose exactly one of: {ids_str}.",
+            ]
+        )
+        mission_path = sel_dir / "MISSION_SELECT.md"
+        mission_path.write_text(mission_body, encoding="utf-8")
+
+        payload = {
+            "ok": True,
+            "mode": "prepare-only",
+            "selection_dir": str(sel_dir),
+            "mission": str(mission_path),
+            "id_map": id_map,
+            "candidates": sorted(candidates.keys()),
+        }
+        _emit(payload, args.json)
+        return 0
+
+    if not args.approve_quota:
+        payload = {
+            "ok": False,
+            "quota_gate_blocked": True,
+            "estimated_sessions": 1,
+            "effort": args.effort,
+            "timeout": args.timeout,
+            "message": (
+                "Blind candidate selection via agy.exe requires explicit user confirmation. "
+                "Use --prepare-only for zero-quota in-chat selection, or re-run with --approve-quota."
+            ),
+        }
+        _emit(payload, args.json)
+        return 2
+
+    prop = Proposer(
+        ChannelSpec(
+            kind="agy_cli",
+            model="auto",
+            effort=args.effort,
+            timeout=args.timeout,
+        ),
+        audit_dir=out_dir / "selection" / "audit",
+    )
+    sel = selection.run_selection(
+        "probe",
+        int(args.k),
+        mode_tok,
+        candidates,
+        adapter=adapter,
+        prop=prop,
+        work_dir=out_dir,
+        pool_kind="mixed",
+    )
+    out = sel.to_dict()
+    out["quota_gate_blocked"] = False
+    _emit(out, args.json)
+    return 0 if sel.ok else 1
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -621,9 +873,19 @@ def cmd_run(args: argparse.Namespace) -> int:
         else (Path.home() / ".gemini" / "config" / "harness-library")
     )
 
+    domain = args.domain.strip() if (args.domain and args.domain.strip()) else ""
+    if not domain:
+        inspection = inspect_workspace(
+            workspace=ws_path,
+            transcript=getattr(args, "transcript", None),
+            brain_dir=getattr(args, "brain_dir", None),
+            test_cmd=args.test_cmd or None,
+        )
+        domain = _infer_domain(inspection, args.task or "")
+
     staged_lib = stage_merged_library(
         ANTIGRAVITY_SURFACE,
-        args.domain or "general",
+        domain,
         project_lib,
         global_lib,
         work_dir / "_staged_library",
@@ -637,7 +899,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     adapter = WorkspaceTaskAdapter(
         ws_path,
         session_paths=session_paths,
-        domain=args.domain or "general",
+        domain=domain,
         task_id=task_id,
         task_text=args.task or "",
         test_cmd=args.test_cmd or "",
@@ -667,11 +929,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             rdir = adapter.execute(task_id, adapter.base_tree(), lbl, label=lbl)
             base_rollouts.append(adapter.inspect_run(task_id, rdir, label=lbl))
 
-    run_fn = (
-        recursion.run_parallel
-        if args.mode in ("parallel", "agg")
-        else recursion.run_sequential
-    )
+    mode_tok = "agg" if args.mode in ("parallel", "agg") else "seq"
+    run_fn = recursion.run_parallel if mode_tok == "agg" else recursion.run_sequential
+    base_tree = adapter.base_tree()
     mode_res = run_fn(
         task_id,
         k,
@@ -680,12 +940,83 @@ def cmd_run(args: argparse.Namespace) -> int:
         prop=prop,
         work_dir=work_dir,
         run_id_of=lambda lbl: f"{task_id}-{lbl}",
-        base_tree=adapter.base_tree(),
+        base_tree=base_tree,
         library_dir=staged_lib,
     )
 
     out_dict = mode_res.to_dict()
     out_dict["quota_gate_blocked"] = False
+    out_dict["domain"] = domain
+
+    if (
+        mode_res.ok
+        and hasattr(mode_res, "rollouts")
+        and hasattr(mode_res, "trees")
+        and hasattr(mode_res, "stages")
+    ):
+        candidates = selection.selection_pool(mode_tok, k, mode_res.rollouts, base_rollouts)
+        if candidates:
+            if k == 1 and len(candidates) == 1:
+                sel = selection.trivial_selection(
+                    task_id, k, mode_tok, candidates, adapter=adapter, work_dir=work_dir
+                )
+            else:
+                sel = selection.run_selection(
+                    task_id,
+                    k,
+                    mode_tok,
+                    candidates,
+                    adapter=adapter,
+                    prop=prop,
+                    work_dir=work_dir,
+                    pool_kind="finals",
+                )
+            if sel.ok and not getattr(args, "no_reflect", False):
+                selection.reflect_adoption(
+                    task_id,
+                    sel,
+                    mode_res.rollouts,
+                    adapter=adapter,
+                    prop=prop,
+                    work_dir=work_dir,
+                    decisions={stage.label: stage.notes or stage.error for stage in mode_res.stages},
+                )
+            out_dict["selection"] = sel.to_dict()
+            if sel.chosen_label:
+                out_dict["adopted_harness_dir"] = str(work_dir / "harnesses" / sel.chosen_label)
+            if sel.ok and has_experience(sel.experience):
+                scope = getattr(args, "scope", "project")
+                lib_root = project_lib if scope == "project" else global_lib
+                lib = Library(root=lib_root, domain=domain, surface=ANTIGRAVITY_SURFACE)
+                chosen_tree = mode_res.trees.get(sel.chosen_label, base_tree)
+                exp_dir = lib.add(
+                    f"run-{int(time.time())}",
+                    chosen_tree,
+                    why=sel.why,
+                    label=sel.chosen_label,
+                    run_id=sel.chosen_run_id,
+                    experience=sel.experience,
+                )
+                out_dict["experience_dir"] = str(exp_dir) if exp_dir else None
+            if (
+                getattr(args, "apply_winner", False)
+                and sel.ok
+                and sel.chosen_label in mode_res.trees
+            ):
+                scope = getattr(args, "scope", "project")
+                chosen_tree = mode_res.trees[sel.chosen_label]
+                diff = HT.diff_summary(ANTIGRAVITY_SURFACE, base_tree, chosen_tree)
+                target_root = (
+                    ws_path
+                    if scope == "project"
+                    else Path(args.global_config_dir).expanduser().resolve()
+                )
+                for rel in diff["added"] + diff["modified"]:
+                    dst = target_root / _map_rel_for_scope(rel, scope)
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_text(chosen_tree[rel], encoding="utf-8")
+                out_dict["applied_to"] = str(target_root)
+
     _emit(out_dict, args.json)
     return 0 if mode_res.ok else 1
 
@@ -730,6 +1061,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_probe.add_argument("--test-cmd", default=None, help="Optional test command to run in probe")
     p_probe.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"), default="medium", help="Model effort level")
     p_probe.add_argument("--timeout", type=int, default=300, help="Probe timeout in seconds (default: 300)")
+    p_probe.add_argument("--run-id", default=None, help="Explicit probe run identifier (default: timestamped)")
     p_probe.add_argument("--approve-quota", action="store_true", help="Explicit user approval to spawn background agy.exe session")
     p_probe.add_argument("--json", action="store_true", help="Output JSON")
     p_probe.set_defaults(func=cmd_probe)
@@ -739,6 +1071,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_apply.add_argument("--context-dir", required=True, help="Path to prepare out-dir or its context/ subdir")
     p_apply.add_argument("--workspace", default=".", help="Workspace path (default: .)")
     p_apply.add_argument("--scope", choices=("project", "global"), default="project", help="Target scope: project or global")
+    p_apply.add_argument("--dry-run", action="store_true", help="Preview target paths and diff without writing files")
     p_apply.add_argument("--global-config-dir", default=str(Path.home() / ".gemini" / "config"), help="Global config directory")
     p_apply.add_argument("--project-lib", default=None, help="Project library root (default: <workspace>/.agents/library)")
     p_apply.add_argument("--global-lib", default=str(Path.home() / ".gemini" / "config" / "harness-library"), help="Global library root")
@@ -753,12 +1086,48 @@ def build_parser() -> argparse.ArgumentParser:
     p_apply.add_argument("--json", action="store_true", help="Output JSON")
     p_apply.set_defaults(func=cmd_apply)
 
-    # 5. run
+    # 5. record (record experience without applying edits)
+    p_rec = sub.add_parser("record", help="Record an experience entry (including hurt/no_effect/confounded) without applying edits.")
+    p_rec.add_argument("--context-dir", required=True, help="Path to prepare out-dir or its context/ subdir")
+    p_rec.add_argument("--workspace", default=".", help="Workspace path (default: .)")
+    p_rec.add_argument("--scope", choices=("project", "global"), default="project", help="Target library scope")
+    p_rec.add_argument("--project-lib", default=None, help="Project library root (default: <workspace>/.agents/library)")
+    p_rec.add_argument("--global-lib", default=str(Path.home() / ".gemini" / "config" / "harness-library"), help="Global library root")
+    p_rec.add_argument("--domain", default=None, help="Domain name for experience library")
+    p_rec.add_argument("--case-id", default=None, help="Case identifier for experience library entry")
+    p_rec.add_argument("--cue", default="", help="Transferable experience cue")
+    p_rec.add_argument("--lesson", default="", help="Transferable experience lesson")
+    p_rec.add_argument("--evidence", default="", help="Transferable experience evidence")
+    p_rec.add_argument("--verdict", choices=("helped", "hurt", "no observed effect", "confounded"), default="helped", help="Edit verdict")
+    p_rec.add_argument("--confidence", choices=("high", "medium", "low"), default="high", help="Lesson confidence")
+    p_rec.add_argument("--why", default="", help="Rationale")
+    p_rec.add_argument("--json", action="store_true", help="Output JSON")
+    p_rec.set_defaults(func=cmd_record)
+
+    # 6. select (blind anonymized candidate selection)
+    p_sel = sub.add_parser("select", help="Run anonymized candidate selection (--prepare-only or --approve-quota).")
+    p_sel.add_argument("--context-dir", required=True, help="Path to prepare out-dir or its context/ subdir")
+    p_sel.add_argument("--workspace", default=".", help="Workspace path (default: .)")
+    p_sel.add_argument("--candidates", action="append", default=None, help="Candidate label=path entries (auto-discovered if omitted)")
+    p_sel.add_argument("--mode", choices=("parallel", "sequential", "agg", "seq"), default="parallel", help="Selection mode token")
+    p_sel.add_argument("--k", type=int, default=1, help="Scale parameter k (default: 1)")
+    p_sel.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"), default="medium", help="Model effort level")
+    p_sel.add_argument("--timeout", type=int, default=300, help="Selection timeout in seconds (default: 300)")
+    p_sel.add_argument("--prepare-only", action="store_true", help="Write anonymized candidates and MISSION_SELECT.md without spawning agy.exe")
+    p_sel.add_argument("--approve-quota", action="store_true", help="Explicit user approval to spawn 1 background agy.exe selector session")
+    p_sel.add_argument("--json", action="store_true", help="Output JSON")
+    p_sel.set_defaults(func=cmd_select)
+
+    # 7. run
     p_run = sub.add_parser("run", help="Run full multi-candidate recursion loop (requires --approve-quota).")
     p_run.add_argument("--workspace", default=".", help="Workspace path (default: .)")
     p_run.add_argument("--mode", choices=("parallel", "sequential", "agg", "seq"), default="parallel", help="Recursion mode")
     p_run.add_argument("--k", type=int, default=1, help="Recursion scale parameter k (default: 1)")
-    p_run.add_argument("--domain", default="general", help="Domain name (default: general)")
+    p_run.add_argument("--domain", default=None, help="Domain name (auto-detected if omitted)")
+    p_run.add_argument("--scope", choices=("project", "global"), default="project", help="Target scope for library/winner")
+    p_run.add_argument("--global-config-dir", default=str(Path.home() / ".gemini" / "config"), help="Global config directory")
+    p_run.add_argument("--no-reflect", action="store_true", help="Skip reflect_adoption experience extraction")
+    p_run.add_argument("--apply-winner", action="store_true", help="Apply the selected winning harness to target scope")
     p_run.add_argument("--task", default="", help="Explicit task description")
     p_run.add_argument("--test-cmd", default="", help="Verification test command")
     p_run.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"), default="medium", help="Model effort level")
@@ -799,7 +1168,9 @@ __all__ = [
     "cmd_apply",
     "cmd_prepare",
     "cmd_probe",
+    "cmd_record",
     "cmd_run",
+    "cmd_select",
     "cmd_validate",
     "discover_full_harness",
     "discover_transcripts",

@@ -343,6 +343,123 @@ Rule body without fences.
             self.assertIn("c7_scripts", res)
             self.assertIn("c8_plugins_hooks", res)
 
+    def test_dot_agents_prompt_memory_and_hooks_discovery(self):
+        dot_agents = self.workspace / ".agents"
+        dot_agents.mkdir(parents=True, exist_ok=True)
+        (dot_agents / "AGENTS.md").write_text("# Dot Agents\n", encoding="utf-8")
+        (dot_agents / "GEMINI.md").write_text("# Dot Gemini\n", encoding="utf-8")
+        (dot_agents / "LongTermMEMORY.md").write_text("Dot memory facts.", encoding="utf-8")
+        hooks_data = {"guard": {"PreInvocation": [{"command": "echo ok"}]}}
+        (dot_agents / "hooks.json").write_text(json.dumps(hooks_data), encoding="utf-8")
+
+        res = discover_full_harness(self.workspace, self.gemini_config, self.gemini_app)
+
+        c1 = res["c1_prompt"]
+        self.assertTrue(c1["workspace_dot_agents"]["exists"])
+        self.assertEqual(c1["workspace_dot_agents"]["content"], "# Dot Agents\n")
+        self.assertTrue(c1["workspace_dot_gemini"]["exists"])
+        self.assertEqual(c1["workspace_dot_gemini"]["content"], "# Dot Gemini\n")
+        self.assertEqual(len(c1["all_files"]), 2)
+
+        c3 = res["c3_memory"]
+        self.assertTrue(c3["exists"])
+        self.assertEqual(c3["content"], "Dot memory facts.")
+        self.assertTrue(c3["dot_long_term_memory"]["exists"])
+
+        c8 = res["c8_plugins_hooks"]
+        self.assertTrue(c8["hooks"]["exists"])
+        self.assertTrue(c8["hooks"]["valid_json"])
+        self.assertEqual(c8["hooks"]["data"], hooks_data)
+        self.assertTrue(c8["dot_agents_hooks"]["exists"])
+
+    def test_mcp_config_discovery_across_scopes(self):
+        (self.workspace / "mcp_config.json").write_text(
+            json.dumps({"mcpServers": {"ws-srv": {"command": "python", "args": ["-m", "ws"]}}}),
+            encoding="utf-8",
+        )
+        dot_agents = self.workspace / ".agents"
+        dot_agents.mkdir(parents=True, exist_ok=True)
+        (dot_agents / "mcp_config.json").write_text(
+            json.dumps({"mcpServers": {"dot-srv": {"url": "https://example.com/mcp"}}}),
+            encoding="utf-8",
+        )
+        (self.gemini_config / "mcp_config.json").write_text(
+            json.dumps({"mcpServers": {"global-srv": {"command": "node", "args": ["srv.js"]}}}),
+            encoding="utf-8",
+        )
+        p_dir = self.gemini_config / "plugins" / "mcp-plug"
+        p_dir.mkdir(parents=True, exist_ok=True)
+        (p_dir / "plugin.json").write_text(json.dumps({"name": "mcp-plug"}), encoding="utf-8")
+        (p_dir / "mcp_config.json").write_text(
+            json.dumps({"mcpServers": {"plug-srv": {"command": "plug-mcp"}}}),
+            encoding="utf-8",
+        )
+
+        res = discover_full_harness(self.workspace, self.gemini_config, self.gemini_app)
+        c4 = res["c4_tools"]
+        server_names = {s["name"] for s in c4["servers"]}
+        self.assertTrue({"ws-srv", "dot-srv", "global-srv", "plug-srv"}.issubset(server_names))
+        cfg_names = {s["name"] for s in c4["configured_servers"]}
+        self.assertEqual(cfg_names, {"ws-srv", "dot-srv", "global-srv", "plug-srv"})
+
+    def test_plugins_json_direct_and_parent_entries_with_skills_rules_and_agents(self):
+        # 1. Direct plugin directory (has plugin.json directly)
+        direct_plug = self.tmp_path / "external" / "harness-optimizer"
+        (direct_plug / "skills" / "opt-skill").mkdir(parents=True, exist_ok=True)
+        (direct_plug / "rules").mkdir(parents=True, exist_ok=True)
+        (direct_plug / "agents").mkdir(parents=True, exist_ok=True)
+        (direct_plug / "plugin.json").write_text(
+            json.dumps({"name": "harness-optimizer", "version": "0.3.0"}), encoding="utf-8"
+        )
+        (direct_plug / "skills" / "opt-skill" / "SKILL.md").write_text(
+            "---\nname: opt-skill\ndescription: Opt skill\n---\nBody.", encoding="utf-8"
+        )
+        (direct_plug / "rules" / "AGENTS.md").write_text("# Opt rule\n", encoding="utf-8")
+        (direct_plug / "agents" / "opt-agent.md").write_text(
+            "---\nname: opt-agent\ndescription: Opt agent\n---\nBody.", encoding="utf-8"
+        )
+
+        # 2. Parent directory scanned 1 level deep with exclude filter
+        bundle_parent = self.tmp_path / "bundle_plugins"
+        for pname in ("kept-plug", "skip-plug"):
+            pd = bundle_parent / pname
+            pd.mkdir(parents=True, exist_ok=True)
+            (pd / "plugin.json").write_text(json.dumps({"name": pname}), encoding="utf-8")
+
+        # 3. Global agent
+        gl_agents = self.gemini_config / "agents"
+        gl_agents.mkdir(parents=True, exist_ok=True)
+        (gl_agents / "global-helper.md").write_text(
+            "---\nname: global-helper\ndescription: Global helper\n---\nBody.", encoding="utf-8"
+        )
+
+        (self.gemini_config / "plugins.json").write_text(
+            json.dumps(
+                {
+                    "entries": [
+                        {"path": str(direct_plug)},
+                        {"path": str(bundle_parent), "exclude": ["skip-plug"]},
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        res = discover_full_harness(self.workspace, self.gemini_config, self.gemini_app)
+
+        installed_names = {p["name"] for p in res["c8_plugins_hooks"]["installed_plugins"]}
+        self.assertIn("harness-optimizer", installed_names)
+        self.assertIn("kept-plug", installed_names)
+        self.assertNotIn("skip-plug", installed_names)
+
+        self.assertIn("opt-skill", res["c6_skills"]["by_name"])
+        self.assertTrue(
+            any(r["plugin"] == "harness-optimizer" for r in res["c2_guardrails"]["plugin_rules"])
+        )
+        sub_names = {s["name"] for s in res["c5_subagents"]["subagents"]}
+        self.assertIn("opt-agent", sub_names)
+        self.assertIn("global-helper", sub_names)
+
 
 if __name__ == "__main__":
     unittest.main()

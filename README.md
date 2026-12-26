@@ -212,16 +212,18 @@ In addition to benchmark evaluation with OpenCode (`oc`) and Codex (`cx`), Harne
   - `harness2-tune prepare`: Inspects workspace transcripts, stages the two-tier Experience Library, and builds an evidence `ContextTree` (`context/`) and `MISSION_INV.md` / `MISSION_DOM.md` briefs (0 headless sessions).
   - `harness2-tune validate`: Validates proposed `c1`..`c8` edits against `ANTIGRAVITY_SURFACE` schema/size constraints (`--autotrigger` injects missing skill triggers into `AGENTS.md`) and computes a unified diff.
   - `harness2-tune probe --approve-quota`: Runs an isolated Tier 3 probe rollout via headless `agy.exe -p ... --mode auto --output-format stream-json` (1 session; blocked unless `--approve-quota` is passed).
-  - `harness2-tune apply`: Applies validated harness edits to `--scope project` (`.agents/`) or `--scope global` (`~/.gemini/config/`) and records structured lessons into the Experience Library.
-  - `harness2-tune run --approve-quota`: Executes the full multi-candidate `parallel` or `sequential` recursion loop (`7k` headless `agy.exe` sessions; requires `--approve-quota`).
+  - `harness2-tune record`: Records structured experience entries (including `hurt`, `no observed effect`, and `confounded` verdicts) into the Experience Library without modifying workspace or global config files.
+  - `harness2-tune select`: Runs blind anonymized candidate selection (`--prepare-only` for zero-quota in-chat selection, or `--approve-quota` for headless `agy.exe`).
+  - `harness2-tune apply`: Applies validated harness edits to `--scope project` (`.agents/`) or `--scope global` (`~/.gemini/config/`) (supports `--dry-run`) and records structured lessons into the Experience Library.
+  - `harness2-tune run --approve-quota`: Executes the full multi-candidate `parallel` or `sequential` recursion loop (`7k` headless `agy.exe` sessions; requires `--approve-quota`) with selection, `reflect_adoption`, and library recording.
 
-### Two-Tier Experience Library & `plugins/harness-optimizer` (`v0.2.0`)
+### Two-Tier Experience Library & `plugins/harness-optimizer` (`v0.3.0`)
 
 - **Two-Tier Experience Library**: Stores adopted harness snapshots and structured `EXPERIENCE.md` / `INDEX.md` entries (`Case`, `Cue`, `Edit`, `Verdict`, `Confidence`, `Lesson`, `Evidence`) across:
   1. **Project Tier**: `<workspace>/.agents/library/<domain>/`
   2. **Global Tier**: `~/.gemini/config/harness-library/<domain>/`
   During `prepare` and `run`, both tiers are merged so project-specific adaptations override global defaults while cross-project lessons remain reusable.
-- **Antigravity Plugin (`plugins/harness-optimizer` `v0.2.0`)**: Bundles `plugin.json`, the `skills/harness-tune/SKILL.md` 5-phase workflow skill, always-on `rules/AGENTS.md` cost-hierarchy rules, and conditional `rules/tune-triggers.md` rules for in-session self-improvement.
+- **Antigravity Plugin (`plugins/harness-optimizer` `v0.3.0`)**: Bundles `plugin.json`, `README.md`, the `skills/harness-tune/SKILL.md` workflow skill, portable `skills/harness-tune/scripts/run_harness2.py` launcher, 4 native subagents (`agents/`), always-on `rules/AGENTS.md` cost-hierarchy rules, and conditional `rules/tune-triggers.md` rules for in-session self-improvement.
 
 ## Citation
 

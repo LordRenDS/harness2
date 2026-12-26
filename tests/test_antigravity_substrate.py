@@ -546,6 +546,99 @@ class AntigravitySubstrateTests(unittest.TestCase):
             self.assertFalse(proposer._calls[-1].ok)
             self.assertEqual(proposer._calls[-1].text, "")
 
+    def test_execute_cleans_up_git_worktree_and_preserves_artifacts(self):
+        import subprocess
+
+        repo = self.tmp_path / "git_repo"
+        repo.mkdir(parents=True, exist_ok=True)
+        (repo / "app.py").write_text("print('base')\n", encoding="utf-8")
+        subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=repo, check=True)
+        subprocess.run(["git", "add", "app.py"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+        runs_root = self.tmp_path / "wt_runs"
+        sub = AntigravitySubstrate(
+            runs_root=runs_root,
+            run_agy=True,
+            workspace_root=repo,
+            effort="medium",
+        )
+        tree_dir = self._create_sample_tree()
+        install = sub.materialise(tree_dir, None, {"task_prompt": "Check repo"})
+
+        real_run = subprocess.run
+
+        def selective_run(cmd, *args, **kwargs):
+            if isinstance(cmd, list) and cmd and "agy" in str(cmd[0]):
+                cwd = Path(kwargs["cwd"])
+                (cwd / "generated.txt").write_text("artifact content\n", encoding="utf-8")
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=json.dumps({"role": "assistant", "content": "done"}),
+                    stderr="",
+                )
+            return real_run(cmd, *args, **kwargs)
+
+        with patch("harness2.substrate.antigravity.find_agy_bin", return_value="agy.exe"):
+            with patch("harness2.substrate.antigravity.subprocess.run", side_effect=selective_run):
+                dirs = sub.execute("task-wt", install, ["run_1"], timeout=60)
+
+        run_dir = dirs[0]
+        self.assertTrue((run_dir / "transcript.jsonl").is_file())
+        self.assertTrue((run_dir / "AGENTS.md").is_file())
+        self.assertTrue((run_dir / "generated.txt").is_file())
+
+        wt_list = real_run(
+            ["git", "worktree", "list", "--porcelain"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        worktrees = [ln for ln in wt_list.splitlines() if ln.startswith("worktree ")]
+        self.assertEqual(len(worktrees), 1, f"Leaked worktrees: {wt_list}")
+
+        shutil.rmtree(install.staging_dir, ignore_errors=True)
+
+    def test_execute_writes_long_prompt_to_file_for_agy(self):
+        long_prompt = "Requirement line.\n" * 600  # > 10,000 chars
+        self.assertGreater(len(long_prompt), 8000)
+
+        runs_root = self.tmp_path / "long_prompt_runs"
+        sub = AntigravitySubstrate(runs_root=runs_root, run_agy=True)
+        tree_dir = self._create_sample_tree()
+        install = sub.materialise(tree_dir, None, {"task_prompt": long_prompt})
+
+        captured_cmds = []
+
+        def fake_run(cmd, *args, **kwargs):
+            captured_cmds.append(cmd)
+            cwd = Path(kwargs["cwd"])
+            self.assertTrue((cwd / ".harness2_task_prompt.md").is_file())
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps({"role": "assistant", "content": "ok"}),
+                stderr="",
+            )
+
+        with patch("harness2.substrate.antigravity.find_agy_bin", return_value="agy.exe"):
+            with patch("harness2.substrate.antigravity.subprocess.run", side_effect=fake_run):
+                dirs = sub.execute("task-long", install, ["run_1"], timeout=60)
+
+        p_idx = captured_cmds[0].index("-p")
+        cli_prompt = captured_cmds[0][p_idx + 1]
+        self.assertLessEqual(len(cli_prompt), 500)
+        self.assertIn(".harness2_task_prompt.md", cli_prompt)
+
+        transcript = (dirs[0] / "transcript.jsonl").read_text(encoding="utf-8")
+        first_step = json.loads(transcript.splitlines()[0])
+        self.assertEqual(first_step["type"], "USER_INPUT")
+        self.assertEqual(first_step["content"], long_prompt)
+
+        shutil.rmtree(install.staging_dir, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

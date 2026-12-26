@@ -183,21 +183,31 @@ class Library:
 
 def _inventory(surface: SurfaceSpec, tree: harness_tree.Tree) -> str:
     """A one-line census of the components actually in this harness."""
-    st: dict[str, int] = {"skills": 0, "sub_agents": 0, "scripts": 0}
-    skill_prefix = surface.skill_dir + "/"
+    st: dict[str, int] = {
+        "skills": len(harness_tree.skill_names(surface, tree)),
+        "sub_agents": len(harness_tree.subagent_names(surface, tree)),
+        "rules": len(harness_tree.rule_names(surface, tree)),
+        "scripts": 0,
+    }
     plugin_prefix = None if surface.plugin_dir is None else surface.plugin_dir + "/"
+    dot_plugin_prefix = (
+        None if surface.plugin_dir is None else f".agents/{surface.plugin_dir}/"
+    )
     hooks_file = surface.hooks_file
+    skill_script_prefix = surface.skill_dir + "/"
     for rel in tree:
-        if rel.startswith(skill_prefix) and rel.endswith("SKILL.md"):
-            st["skills"] += 1
-        elif rel.startswith("sub_agents/"):
-            st["sub_agents"] += 1
-        elif rel.startswith("scripts/"):
+        if rel.startswith("scripts/") or (
+            rel.startswith(skill_script_prefix) and "/scripts/" in rel and rel.endswith(".py")
+        ):
             st["scripts"] += 1
-        elif plugin_prefix is not None and rel.startswith(plugin_prefix):
+        elif (plugin_prefix is not None and rel.startswith(plugin_prefix)) or (
+            dot_plugin_prefix is not None and rel.startswith(dot_plugin_prefix)
+        ):
             st["plugins"] = st.get("plugins", 0) + 1
-        elif rel == hooks_file:
+        elif rel == hooks_file or rel == ".agents/hooks.json":
             st["hooks"] = st.get("hooks", 0) + 1
+        elif rel in ("mcp_config.json", ".agents/mcp_config.json"):
+            st["mcp"] = st.get("mcp", 0) + 1
     on = len(harness_tree.always_on_text(surface, tree))
     bits = [f"{v} {k}" for k, v in st.items() if v] or ["always-on edits only"]
     return f"{', '.join(bits)}; {on:,} always-on chars"

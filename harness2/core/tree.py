@@ -282,6 +282,10 @@ def _check_hook_handler(hf: str | None, loc: str, h: Any, errs: list[str]) -> No
         errs.append(f"{hf}: {loc} timeout must be a number")
 
 
+_AGY_GROUPED_HOOK_EVENTS = frozenset({"PreToolUse", "PostToolUse"})
+_AGY_FLAT_HOOK_EVENTS = frozenset({"SessionStart", "PreInvocation", "PostInvocation", "Stop"})
+
+
 def check_antigravity_hooks(surface: SurfaceSpec, src: str, errs: list[str]) -> None:
     """Validate Antigravity hooks.json against the schema Antigravity supports."""
     hf = surface.hooks_file
@@ -294,13 +298,14 @@ def check_antigravity_hooks(surface: SurfaceSpec, src: str, errs: list[str]) -> 
         errs.append(f"{hf} must be a non-empty JSON object")
         return
 
-    # Check if doc is wrapped in {"hooks": {<Event>: [...]}}
-    if "hooks" in doc and isinstance(doc["hooks"], dict):
-        hook_configs = {"_top": doc["hooks"]}
-    elif any(k in surface.hook_events for k in doc):
-        hook_configs = {"_top": doc}
-    else:
-        hook_configs = doc
+    if any(k in surface.hook_events for k in doc):
+        errs.append(
+            f'{hf}: top-level keys must be named hook entries (e.g. {{"my-hook": {{...}}}}), '
+            f"not bare event names"
+        )
+        return
+
+    hook_configs = doc
 
     for hook_name, hook_spec in hook_configs.items():
         if not isinstance(hook_spec, dict):
@@ -324,7 +329,26 @@ def check_antigravity_hooks(surface: SurfaceSpec, src: str, errs: list[str]) -> 
                 if not isinstance(entry, dict):
                     errs.append(f"{hf}: {event}[{i}] must be an object")
                     continue
-                if "hooks" in entry:
+                if event in _AGY_GROUPED_HOOK_EVENTS:
+                    if not isinstance(entry.get("hooks"), list):
+                        errs.append(
+                            f"{hf}: {event}[{i}] must use grouped {{matcher, hooks: [...]}} schema"
+                        )
+                        continue
+                    for h in entry["hooks"]:
+                        _check_hook_handler(hf, f"{event}[{i}]", h, errs)
+                elif event in _AGY_FLAT_HOOK_EVENTS:
+                    if "hooks" in entry:
+                        errs.append(
+                            f"{hf}: {event}[{i}] must use a flat handler list "
+                            f"(no `hooks` wrapper)"
+                        )
+                        continue
+                    if "command" not in entry:
+                        errs.append(f"{hf}: {event}[{i}] must contain 'command'")
+                        continue
+                    _check_hook_handler(hf, f"{event}[{i}]", entry, errs)
+                elif "hooks" in entry:
                     if not isinstance(entry["hooks"], list):
                         errs.append(f"{hf}: {event}[{i}] needs a `hooks` list")
                         continue

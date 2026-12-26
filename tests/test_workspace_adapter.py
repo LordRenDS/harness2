@@ -402,6 +402,60 @@ class WorkspaceAdapterTests(unittest.TestCase):
         self.assertEqual(res.finals, ["agg1"])
         self.assertIn("Updated by agg1", res.trees["agg1"]["AGENTS.md"])
 
+    def test_library_inventory_counts_all_antigravity_components(self) -> None:
+        from harness2.core.library import _inventory
+
+        tree = {
+            "AGENTS.md": "# Rules\nUse my-skill.\n",
+            ".agents/rules/guard.md": "---\ntrigger: model_decision\n---\nGuard.\n",
+            ".agents/agents/reviewer.md": "---\ndescription: Review diffs\n---\nBody.\n",
+            ".agents/skills/my-skill/SKILL.md": "---\ndescription: My skill\n---\nBody.\n",
+            ".agents/skills/my-skill/scripts/helper.py": "print(1)\n",
+            "scripts/check.py": "print(2)\n",
+            ".agents/hooks.json": json.dumps({"g": {"Stop": [{"command": "echo ok"}]}}),
+            ".agents/mcp_config.json": json.dumps({"mcpServers": {"srv": {"command": "python"}}}),
+            "plugins/p1/plugin.json": json.dumps({"name": "p1"}),
+        }
+        inv = _inventory(ANTIGRAVITY_SURFACE, tree)
+        self.assertIn("1 skills", inv)
+        self.assertIn("1 sub_agents", inv)
+        self.assertIn("1 rules", inv)
+        self.assertIn("2 scripts", inv)
+        self.assertIn("1 hooks", inv)
+        self.assertIn("1 mcp", inv)
+        self.assertIn("1 plugins", inv)
+
+    def test_render_deliverable_includes_workspace_git_status_and_diff(self) -> None:
+        import subprocess
+
+        repo = self.root / "git_deliv_repo"
+        repo.mkdir(parents=True, exist_ok=True)
+        tracked = repo / "tracked.py"
+        tracked.write_text("x = 1\n", encoding="utf-8")
+        subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=repo, check=True)
+        subprocess.run(["git", "add", "tracked.py"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+        tracked.write_text("x = 1\ny = 2\n", encoding="utf-8")
+        (repo / "new_file.py").write_text("z = 3\n", encoding="utf-8")
+
+        sess1 = self._write_transcript(
+            self.root / "sessions" / "s_git" / "transcript.jsonl",
+            [
+                {"step_index": 0, "type": "USER_INPUT", "content": "<USER_REQUEST>Update tracked</USER_REQUEST>"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "content": "Updated."},
+            ],
+        )
+
+        adapter = WorkspaceTaskAdapter(repo, session_paths=[sess1], domain="python")
+        rendered = adapter.render_deliverable(sess1)
+        self.assertIn("## Workspace Git Status", rendered)
+        self.assertIn("tracked.py", rendered)
+        self.assertIn("new_file.py", rendered)
+        self.assertIn("1 file changed", rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

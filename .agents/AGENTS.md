@@ -23,7 +23,7 @@ Harness² (`harness2`) is a plug-and-play framework for **recursive agent harnes
 - **`prompts.py`**: Renders structured mission prompts for `proposal` (`INV` task-invariant and `DOM` domain-specific channels), `composition`, and `reflection`, including `ANTIGRAVITY_LEVER_PALETTE` cost-hierarchy guidance.
 - **`context.py`**: Builds the on-disk `ContextTree` (`harness/`, `task.md`, `runs/`, `history/`, `library/`) consumed by proposer and composer sessions.
 - **`library.py`**: Manages persistent Experience Libraries (`INDEX.md`, `<case>/EXPERIENCE.md`, `<case>/harness/`, `adopted/harness/`), storing evidence-backed `Case`, `Cue`, `Edit`, `Verdict`, `Confidence`, `Lesson`, and `Evidence` records.
-- **`proposer.py`**: Implements `Proposer` and `ChannelSpec`, executing harness editing, composition, and reflection sessions over OpenCode, Codex, or headless Antigravity (`agy_cli` via `agy.exe chat --mode agent`).
+- **`proposer.py`**: Implements `Proposer` and `ChannelSpec`, executing harness editing, composition, and reflection sessions over OpenCode, Codex, or headless Antigravity (`agy_cli` via `agy.exe -p ... --mode auto`).
 - **`recursion.py`**: Orchestrates task-level and harnessing-level Propose–Probe–Compose loops in both **parallel** (`run_parallel` / `agg`) and **sequential** (`run_sequential` / `seq`) modes.
 - **`selection.py`**: Runs tournament / pairwise candidate selection (`run_selection` / `select`) across base and probed rollout trajectories.
 - **`workspace_adapter.py`**: Provides `WorkspaceTaskAdapter`, `stage_merged_library`, and `record_workspace_experience` to adapt live Antigravity workspaces and merge the two-tier Experience Library (`.agents/library/<domain>/` + `~/.gemini/config/harness-library/<domain>/`).
@@ -34,12 +34,12 @@ Harness² (`harness2`) is a plug-and-play framework for **recursive agent harnes
 - **`antigravity.py`**: Google Antigravity (`ag` / `agy` / `antigravity`) substrate (`AntigravitySubstrate`) and `ANTIGRAVITY_SURFACE` covering all 8 Antigravity customization surfaces (`AGENTS.md` / `GEMINI.md`, `.agents/rules/*.md`, `LongTermMEMORY.md`, `mcp_config.json`, `.agents/agents/*.md`, `.agents/skills/*/SKILL.md` + `skills.json`, `scripts/*.py`, `.agents/hooks.json`, and `plugins/*` + `plugins.json`), plus transcript discovery (`discover_transcripts`, `read_trajectory`) and full harness discovery (`discover_full_harness`).
 
 ### `harness2/cli/` — Command-Line Interfaces
-- **`tune.py` (`harness2-tune`)**: Unified Antigravity tuning CLI supporting `prepare`, `validate`, `probe --approve-quota`, `apply`, and `run --approve-quota`.
+- **`tune.py` (`harness2-tune`)**: Unified Antigravity tuning CLI supporting `prepare`, `validate`, `probe --approve-quota`, `record`, `select`, `apply`, and `run --approve-quota`.
 - **`inspect.py` (`harness2-inspect`)**: Deterministic trajectory and multi-session (`--history N`) diagnostic tool that classifies tool failures, retry loops, and user corrections into `INV` and `DOM` levers.
 - **`run.py` / `run_sweep.py` (`harness2`)**: Benchmark adaptation sweep runner, complemented by `judge.py` (`harness2-judge`), `report.py` (`harness2-report`), `setup.py` (`harness2-setup`), `check.py` (`harness2-check`), `demo.py` (`harness2-demo`), and `bridge.py` (`harness2-bridge`).
 
-### `plugins/harness-optimizer/` — Antigravity Plugin (`v0.2.0`)
-- Self-contained Antigravity plugin packaging `plugin.json`, `skills/harness-tune/SKILL.md`, `rules/AGENTS.md`, and `rules/tune-triggers.md`.
+### `plugins/harness-optimizer/` — Antigravity Plugin (`v0.3.0`)
+- Self-contained Antigravity plugin packaging `plugin.json`, `README.md`, `skills/harness-tune/SKILL.md`, `skills/harness-tune/scripts/run_harness2.py`, `agents/` (`harness-inv-proposer.md`, `harness-dom-proposer.md`, `harness-composer.md`, `harness-reflector.md`), `rules/AGENTS.md`, and `rules/tune-triggers.md`.
 
 ---
 

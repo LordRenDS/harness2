@@ -55,15 +55,11 @@ class AntigravitySurfaceTests(unittest.TestCase):
             s.hook_events,
             frozenset(
                 {
+                    "SessionStart",
                     "PreToolUse",
                     "PostToolUse",
-                    "PermissionRequest",
                     "PreInvocation",
                     "PostInvocation",
-                    "SessionStart",
-                    "SubagentStart",
-                    "SubagentStop",
-                    "UserPromptSubmit",
                     "Stop",
                 }
             ),
@@ -337,10 +333,7 @@ class AntigravitySurfaceTests(unittest.TestCase):
                 "invocation-guard": {
                     "PreInvocation": [{"command": "python scripts/pre_inv.py"}],
                     "PostInvocation": [
-                        {
-                            "matcher": "*",
-                            "hooks": [{"type": "command", "command": "python scripts/post_inv.py"}],
-                        }
+                        {"type": "command", "command": "python scripts/post_inv.py"}
                     ],
                 }
             }
@@ -363,8 +356,100 @@ class AntigravitySurfaceTests(unittest.TestCase):
             )
         self.assertIn("unknown event 'UnknownHookEvent'", str(ctx.exception))
 
+    def test_hooks_validation_enforces_antigravity_flat_vs_grouped_schema(self):
+        cases = [
+            # Bare top-level event name without named hook wrapper
+            (
+                json.dumps({"PreToolUse": [{"matcher": "*", "hooks": [{"command": "echo 1"}]}]}),
+                "named hook",
+            ),
+            # Flat handler directly inside PreToolUse / PostToolUse
+            (
+                json.dumps({"my-hook": {"PreToolUse": [{"command": "echo 1"}]}}),
+                "grouped",
+            ),
+            (
+                json.dumps({"my-hook": {"PostToolUse": [{"command": "echo 1"}]}}),
+                "grouped",
+            ),
+            # Grouped wrapper inside flat events
+            (
+                json.dumps(
+                    {
+                        "my-hook": {
+                            "SessionStart": [
+                                {"matcher": "*", "hooks": [{"command": "echo 1"}]}
+                            ]
+                        }
+                    }
+                ),
+                "flat",
+            ),
+            (
+                json.dumps(
+                    {
+                        "my-hook": {
+                            "PreInvocation": [
+                                {"matcher": "*", "hooks": [{"command": "echo 1"}]}
+                            ]
+                        }
+                    }
+                ),
+                "flat",
+            ),
+            (
+                json.dumps(
+                    {
+                        "my-hook": {
+                            "PostInvocation": [
+                                {"matcher": "*", "hooks": [{"command": "echo 1"}]}
+                            ]
+                        }
+                    }
+                ),
+                "flat",
+            ),
+            (
+                json.dumps(
+                    {
+                        "my-hook": {
+                            "Stop": [
+                                {"matcher": "*", "hooks": [{"command": "echo 1"}]}
+                            ]
+                        }
+                    }
+                ),
+                "flat",
+            ),
+            # Unsupported Claude Code events
+            (
+                json.dumps({"my-hook": {"UserPromptSubmit": [{"command": "echo 1"}]}}),
+                "unknown event 'UserPromptSubmit'",
+            ),
+            (
+                json.dumps({"my-hook": {"PermissionRequest": [{"command": "echo 1"}]}}),
+                "unknown event 'PermissionRequest'",
+            ),
+            (
+                json.dumps({"my-hook": {"SubagentStart": [{"command": "echo 1"}]}}),
+                "unknown event 'SubagentStart'",
+            ),
+            (
+                json.dumps({"my-hook": {"SubagentStop": [{"command": "echo 1"}]}}),
+                "unknown event 'SubagentStop'",
+            ),
+        ]
+        for src, expected_substr in cases:
+            with self.subTest(expected=expected_substr, src=src):
+                t = {"AGENTS.md": "Rules.", "hooks.json": src}
+                with self.assertRaises(ValueError) as ctx:
+                    tree.validate(ANTIGRAVITY_SURFACE, t)
+                self.assertIn(expected_substr, str(ctx.exception))
+
     def test_rejects_nested_hooks_dir_in_native_plugin(self):
-        hooks_doc = json.dumps({"h": {"PreToolUse": [{"command": "echo 1"}]}})
+        hooks_doc = json.dumps(
+            {"h": {"PreToolUse": [{"matcher": "*", "hooks": [{"command": "echo 1"}]}]}}
+        )
         for bad_path in (
             "plugins/my-plugin/hooks/hooks.json",
             ".agents/plugins/my-plugin/hooks/hooks.json",
